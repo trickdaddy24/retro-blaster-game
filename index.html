@@ -4,20 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>RETRO BLASTER</title>
-    <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
             display: flex;
             justify-content: center;
             align-items: center;
             min-height: 100vh;
             background-color: #1a1a2e;
-            font-family: Arial, sans-serif;
         }
         #game-container {
             border: 4px solid #00ff00;
@@ -29,621 +24,417 @@
     <div id="game-container"></div>
 
     <script>
-        class GameScene extends Phaser.Scene {
-            constructor() {
-                super();
-                this.level = 1;
-                this.wave = 1;
-                this.maxWaves = 5;
-                this.score = 0;
-                this.health = 3;
-                this.maxHealth = 3;
-                this.enemiesDefeated = 0;
-                this.gameOver = false;
-                this.levelComplete = false;
+    class GameScene extends Phaser.Scene {
+        constructor() {
+            super('GameScene');
+            this.score = 0;
+            this.health = 3;
+            this.maxHealth = 3;
+            this.wave = 1;
+            this.maxWaves = 5;
+            this.level = 1;
+            this.enemiesDefeated = 0;
+            this.waveEnemyCount = 0;
+            this.waveEnemiesDefeated = 0;
+            this.waveActive = false;
+            this.isGameOver = false;
+            this.isLevelComplete = false;
+            this.soundOn = true;
+            this.musicOn = true;
+            this.bgMusicOscs = [];
+        }
+
+        preload() {
+            // Generate all textures programmatically
+            const playerGfx = this.make.graphics({ add: false });
+            playerGfx.fillStyle(0x1e90ff);
+            playerGfx.fillRect(0, 0, 24, 24);
+            playerGfx.fillStyle(0x3aa5ff);
+            playerGfx.fillRect(2, 2, 20, 20);
+            playerGfx.fillStyle(0xffaa00);
+            playerGfx.fillRect(18, 10, 12, 4);
+            playerGfx.generateTexture('player', 30, 24);
+            playerGfx.destroy();
+
+            const enemyGfx = this.make.graphics({ add: false });
+            enemyGfx.fillStyle(0xff3333);
+            enemyGfx.fillRect(0, 0, 20, 20);
+            enemyGfx.fillStyle(0xffff00);
+            enemyGfx.fillRect(4, 6, 4, 4);
+            enemyGfx.fillRect(12, 6, 4, 4);
+            enemyGfx.fillStyle(0x000000);
+            enemyGfx.fillRect(6, 14, 8, 3);
+            enemyGfx.generateTexture('enemy', 20, 20);
+            enemyGfx.destroy();
+
+            const bulletGfx = this.make.graphics({ add: false });
+            bulletGfx.fillStyle(0xffff00);
+            bulletGfx.fillCircle(4, 4, 4);
+            bulletGfx.generateTexture('bullet', 8, 8);
+            bulletGfx.destroy();
+
+            const crosshairGfx = this.make.graphics({ add: false });
+            crosshairGfx.lineStyle(2, 0x00ff00);
+            crosshairGfx.strokeCircle(8, 8, 6);
+            crosshairGfx.lineBetween(8, 0, 8, 4);
+            crosshairGfx.lineBetween(8, 12, 8, 16);
+            crosshairGfx.lineBetween(0, 8, 4, 8);
+            crosshairGfx.lineBetween(12, 8, 16, 8);
+            crosshairGfx.generateTexture('crosshair', 16, 16);
+            crosshairGfx.destroy();
+        }
+
+        create() {
+            // Dark background
+            this.cameras.main.setBackgroundColor('#0a0e27');
+
+            // Groups
+            this.bullets = this.physics.add.group({ classType: Phaser.Physics.Arcade.Sprite });
+            this.enemies = this.physics.add.group({ classType: Phaser.Physics.Arcade.Sprite });
+
+            // Player
+            this.player = this.physics.add.sprite(400, 300, 'player');
+            this.player.setCollideWorldBounds(true);
+            this.player.setDepth(10);
+
+            // Crosshair
+            this.crosshair = this.add.sprite(400, 300, 'crosshair');
+            this.crosshair.setDepth(100);
+
+            // Input
+            this.cursors = this.input.keyboard.createCursorKeys();
+            this.input.mouse.disableContextMenu();
+            this.input.on('pointerdown', (pointer) => {
+                if (pointer.leftButtonDown()) this.shoot();
+            });
+
+            // Collisions
+            this.physics.add.overlap(this.bullets, this.enemies, this.bulletHitEnemy, null, this);
+            this.physics.add.overlap(this.player, this.enemies, this.playerHitEnemy, null, this);
+
+            // HUD
+            this.createHUD();
+
+            // Start
+            this.startBackgroundMusic();
+            this.startWave();
+        }
+
+        // ───────── HUD ─────────
+        createHUD() {
+            const s = { fontSize: '16px', color: '#00ff00', fontFamily: 'monospace' };
+            this.hpText    = this.add.text(10,  10, '', s).setDepth(200);
+            this.lvlText   = this.add.text(10,  36, '', s).setDepth(200);
+            this.scoreText = this.add.text(790, 10, '', s).setDepth(200).setOrigin(1, 0);
+            this.enemText  = this.add.text(400, 10, '', s).setDepth(200).setOrigin(0.5, 0);
+
+            // Sound toggle
+            this.sndBtn = this.add.text(790, 575, 'SFX:ON', { fontSize: '12px', color: '#00ff00', fontFamily: 'monospace' })
+                .setDepth(200).setOrigin(1, 1).setInteractive({ useHandCursor: true });
+            this.sndBtn.on('pointerdown', () => {
+                this.soundOn = !this.soundOn;
+                this.sndBtn.setText(this.soundOn ? 'SFX:ON' : 'SFX:OFF');
+            });
+
+            // Music toggle
+            this.musBtn = this.add.text(730, 575, 'MUS:ON', { fontSize: '12px', color: '#ffaa00', fontFamily: 'monospace' })
+                .setDepth(200).setOrigin(1, 1).setInteractive({ useHandCursor: true });
+            this.musBtn.on('pointerdown', () => {
+                if (this.musicOn) { this.stopBGMusic(); this.musBtn.setText('MUS:OFF'); }
+                else { this.musicOn = true; this.startBackgroundMusic(); this.musBtn.setText('MUS:ON'); }
+            });
+
+            this.refreshHUD();
+        }
+
+        refreshHUD() {
+            this.hpText.setText('HP: ' + this.health + '/' + this.maxHealth);
+            this.lvlText.setText('LEVEL ' + this.level + '  WAVE ' + this.wave + '/' + this.maxWaves);
+            this.scoreText.setText('SCORE: ' + this.score);
+            this.enemText.setText('ENEMIES: ' + this.waveEnemiesDefeated + '/' + this.waveEnemyCount);
+        }
+
+        // ───────── WAVES ─────────
+        startWave() {
+            if (this.wave > this.maxWaves) {
+                this.showLevelComplete();
+                return;
+            }
+            this.waveActive = true;
+            this.waveEnemiesDefeated = 0;
+            this.waveEnemyCount = 3 + (this.wave - 1) * 2;
+
+            for (let i = 0; i < this.waveEnemyCount; i++) {
+                this.time.delayedCall(i * 400, () => this.spawnEnemy());
+            }
+            this.refreshHUD();
+        }
+
+        spawnEnemy() {
+            if (this.isGameOver || this.isLevelComplete) return;
+
+            const sides = ['top', 'bottom', 'left', 'right'];
+            const side = Phaser.Utils.Array.GetRandom(sides);
+            let x, y;
+            if (side === 'top')    { x = Phaser.Math.Between(20, 780); y = -20; }
+            if (side === 'bottom') { x = Phaser.Math.Between(20, 780); y = 620; }
+            if (side === 'left')   { x = -20; y = Phaser.Math.Between(20, 580); }
+            if (side === 'right')  { x = 820; y = Phaser.Math.Between(20, 580); }
+
+            const enemy = this.physics.add.sprite(x, y, 'enemy');
+            enemy.hp = 1;
+            enemy.spd = 80 + Math.random() * 60;
+            this.enemies.add(enemy);
+        }
+
+        // ───────── UPDATE LOOP ─────────
+        update() {
+            if (this.isGameOver || this.isLevelComplete) return;
+
+            // Player movement
+            const speed = 250;
+            let vx = 0, vy = 0;
+            if (this.cursors.left.isDown)  vx = -speed;
+            if (this.cursors.right.isDown) vx =  speed;
+            if (this.cursors.up.isDown)    vy = -speed;
+            if (this.cursors.down.isDown)  vy =  speed;
+            this.player.setVelocity(vx, vy);
+
+            // Crosshair follows mouse
+            this.crosshair.x = this.input.mousePointer.x;
+            this.crosshair.y = this.input.mousePointer.y;
+
+            // Rotate player toward mouse
+            const angle = Phaser.Math.Angle.Between(
+                this.player.x, this.player.y,
+                this.input.mousePointer.x, this.input.mousePointer.y
+            );
+            this.player.setRotation(angle);
+
+            // Enemy AI: move toward player
+            this.enemies.children.iterate((enemy) => {
+                if (!enemy || !enemy.active) return;
+                const a = Phaser.Math.Angle.Between(enemy.x, enemy.y, this.player.x, this.player.y);
+                enemy.setVelocity(Math.cos(a) * enemy.spd, Math.sin(a) * enemy.spd);
+            });
+
+            // Check wave complete
+            if (this.waveActive && this.waveEnemiesDefeated >= this.waveEnemyCount) {
                 this.waveActive = false;
-                this.waveEnemyCount = 0;
-                this.waveEnemiesDefeated = 0;
-                this.soundEnabled = true;
-                this.musicEnabled = true;
-                this.bgMusicOscillators = [];
-            }
-
-            createAudioContext() {
-                if (!window.audioContext) {
-                    window.audioContext = new (window.AudioContext || window.webkitAudioContext)();
-                }
-                return window.audioContext;
-            }
-
-            playSound(type) {
-                if (!this.soundEnabled) return;
-
-                const ctx = this.createAudioContext();
-
-                switch (type) {
-                    case 'shoot':
-                        this.playSoundShoot(ctx);
-                        break;
-                    case 'hit':
-                        this.playSoundHit(ctx);
-                        break;
-                    case 'explosion':
-                        this.playSoundExplosion(ctx);
-                        break;
-                    case 'damage':
-                        this.playSoundDamage(ctx);
-                        break;
-                    case 'levelComplete':
-                        this.playSoundLevelComplete(ctx);
-                        break;
-                    case 'gameOver':
-                        this.playSoundGameOver(ctx);
-                        break;
-                }
-            }
-
-            playSoundShoot(ctx) {
-                const now = ctx.currentTime;
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-
-                osc.frequency.setValueAtTime(400, now);
-                osc.frequency.exponentialRampToValueAtTime(200, now + 0.05);
-                gain.gain.setValueAtTime(0.1, now);
-                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05);
-
-                osc.start(now);
-                osc.stop(now + 0.05);
-            }
-
-            playSoundHit(ctx) {
-                const now = ctx.currentTime;
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-
-                osc.frequency.setValueAtTime(800, now);
-                osc.frequency.exponentialRampToValueAtTime(400, now + 0.1);
-                gain.gain.setValueAtTime(0.1, now);
-                gain.gain.exponentialRampToValueAtTime(0, now + 0.1);
-
-                osc.start(now);
-                osc.stop(now + 0.1);
-            }
-
-            playSoundExplosion(ctx) {
-                const now = ctx.currentTime;
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-
-                osc.frequency.setValueAtTime(150, now);
-                osc.frequency.exponentialRampToValueAtTime(50, now + 0.2);
-                gain.gain.setValueAtTime(0.15, now);
-                gain.gain.exponentialRampToValueAtTime(0, now + 0.2);
-
-                osc.start(now);
-                osc.stop(now + 0.2);
-            }
-
-            playSoundDamage(ctx) {
-                const now = ctx.currentTime;
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-
-                osc.frequency.setValueAtTime(200, now);
-                osc.frequency.exponentialRampToValueAtTime(100, now + 0.2);
-                gain.gain.setValueAtTime(0.2, now);
-                gain.gain.exponentialRampToValueAtTime(0, now + 0.2);
-
-                osc.start(now);
-                osc.stop(now + 0.2);
-            }
-
-            playSoundLevelComplete(ctx) {
-                const now = ctx.currentTime;
-                const notes = [523, 659, 784, 1047]; // C5, E5, G5, C6
-
-                notes.forEach((freq, idx) => {
-                    const osc = ctx.createOscillator();
-                    const gain = ctx.createGain();
-
-                    osc.connect(gain);
-                    gain.connect(ctx.destination);
-
-                    osc.frequency.setValueAtTime(freq, now + idx * 0.15);
-                    gain.gain.setValueAtTime(0.1, now + idx * 0.15);
-                    gain.gain.exponentialRampToValueAtTime(0.01, now + idx * 0.15 + 0.2);
-
-                    osc.start(now + idx * 0.15);
-                    osc.stop(now + idx * 0.15 + 0.2);
-                });
-            }
-
-            playSoundGameOver(ctx) {
-                const now = ctx.currentTime;
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-
-                osc.frequency.setValueAtTime(400, now);
-                osc.frequency.exponentialRampToValueAtTime(100, now + 0.5);
-                gain.gain.setValueAtTime(0.2, now);
-                gain.gain.exponentialRampToValueAtTime(0, now + 0.5);
-
-                osc.start(now);
-                osc.stop(now + 0.5);
-            }
-
-            startBackgroundMusic() {
-                if (!this.musicEnabled) return;
-
-                const ctx = this.createAudioContext();
-
-                // Stop any existing music
-                this.bgMusicOscillators.forEach(osc => {
-                    try { osc.stop(); } catch (e) {}
-                });
-                this.bgMusicOscillators = [];
-
-                // Chiptune-style looping melody
-                const playMelody = () => {
-                    if (!this.musicEnabled || this.gameOver) return;
-
-                    const now = ctx.currentTime;
-                    const notes = [
-                        { freq: 262, dur: 0.3 },  // C4
-                        { freq: 330, dur: 0.3 },  // E4
-                        { freq: 392, dur: 0.3 },  // G4
-                        { freq: 330, dur: 0.3 },  // E4
-                        { freq: 294, dur: 0.4 },  // D4
-                        { freq: 262, dur: 0.4 },  // C4
-                    ];
-
-                    let time = now;
-                    notes.forEach(note => {
-                        const osc = ctx.createOscillator();
-                        const gain = ctx.createGain();
-
-                        osc.type = 'square';
-                        osc.connect(gain);
-                        gain.connect(ctx.destination);
-
-                        osc.frequency.setValueAtTime(note.freq, time);
-                        gain.gain.setValueAtTime(0.05, time);
-                        gain.gain.exponentialRampToValueAtTime(0.01, time + note.dur);
-
-                        osc.start(time);
-                        osc.stop(time + note.dur);
-                        this.bgMusicOscillators.push(osc);
-
-                        time += note.dur;
-                    });
-
-                    // Loop melody
-                    const totalDur = notes.reduce((sum, n) => sum + n.dur, 0);
-                    this.time.delayedCall(totalDur * 1000, () => this.startBackgroundMusic());
-                };
-
-                playMelody();
-            }
-
-            stopBackgroundMusic() {
-                this.musicEnabled = false;
-                this.bgMusicOscillators.forEach(osc => {
-                    try { osc.stop(); } catch (e) {}
-                });
-                this.bgMusicOscillators = [];
-            }
-
-            create() {
-                // Background
-                this.add.rectangle(400, 300, 800, 600, 0x0a0e27);
-
-                // Create groups
-                this.enemies = this.physics.add.group();
-                this.bullets = this.physics.add.group();
-
-                // Create player
-                this.createPlayer();
-
-                // Input
-                this.cursors = this.input.keyboard.createCursorKeys();
-                this.input.mouse.disableContextMenu();
-
-                // Collision detection
-                this.physics.add.overlap(this.bullets, this.enemies, this.bulletHitEnemy, null, this);
-                this.physics.add.overlap(this.player, this.enemies, this.playerHitEnemy, null, this);
-
-                // HUD
-                this.createHUD();
-
-                // Start background music
-                this.startBackgroundMusic();
-
-                // Start first wave
-                this.startWave();
-
-                // Input for shooting
-                this.input.on('pointerdown', this.shoot, this);
-            }
-
-            createPlayer() {
-                // Create player using rectangle (simple and reliable)
-                this.player = this.add.rectangle(400, 300, 20, 20, 0x1e90ff);
-                this.physics.add.existing(this.player);
-                this.player.body.setCollideWorldBounds(true);
-                this.player.body.setDrag(0.99);
-                this.player.speed = 300;
-
-                // Add gun barrel (orange rectangle at the side)
-                this.playerGun = this.add.rectangle(0, 0, 12, 4, 0xffaa00);
-                this.playerGun.setDepth(1);
-
-                // Crosshair for aiming
-                this.crosshair = this.add.circle(0, 0, 3, 0x00ff00);
-                this.crosshair.setDepth(100);
-            }
-
-            createHUD() {
-                const style = { fontSize: '16px', fill: '#00ff00', fontFamily: 'monospace' };
-
-                // Health
-                this.healthText = this.add.text(10, 10, '', style).setDepth(200);
-
-                // Level & Wave
-                this.levelText = this.add.text(10, 40, '', style).setDepth(200);
-
-                // Score
-                this.scoreText = this.add.text(650, 10, '', style).setDepth(200).setOrigin(1, 0);
-
-                // Enemy count
-                this.enemyCountText = this.add.text(400, 10, '', style).setDepth(200).setOrigin(0.5, 0);
-
-                // Sound toggle button
-                this.soundToggleText = this.add.text(760, 10, '🔊', {
-                    fontSize: '20px',
-                    fill: '#00ff00',
-                    fontFamily: 'monospace'
-                }).setDepth(200).setOrigin(1, 0);
-                this.soundToggleText.setInteractive({ useHandCursor: true });
-                this.soundToggleText.on('pointerdown', () => {
-                    this.soundEnabled = !this.soundEnabled;
-                    this.soundToggleText.setText(this.soundEnabled ? '🔊' : '🔇');
-                });
-
-                // Music toggle button
-                this.musicToggleText = this.add.text(730, 10, '🎵', {
-                    fontSize: '20px',
-                    fill: '#ffaa00',
-                    fontFamily: 'monospace'
-                }).setDepth(200).setOrigin(1, 0);
-                this.musicToggleText.setInteractive({ useHandCursor: true });
-                this.musicToggleText.on('pointerdown', () => {
-                    if (this.musicEnabled) {
-                        this.stopBackgroundMusic();
-                        this.musicToggleText.setText('🎶');
-                    } else {
-                        this.musicEnabled = true;
-                        this.startBackgroundMusic();
-                        this.musicToggleText.setText('🎵');
-                    }
-                });
-
-                this.updateHUD();
-            }
-
-            updateHUD() {
-                this.healthText.setText(`❤️ HP: ${this.health}/${this.maxHealth}`);
-                this.levelText.setText(`LEVEL ${this.level} • WAVE ${this.wave}/${this.maxWaves}`);
-                this.scoreText.setText(`⭐ ${this.score}`);
-                this.enemyCountText.setText(`ENEMIES: ${this.waveEnemiesDefeated}/${this.waveEnemyCount}`);
-            }
-
-            startWave() {
-                if (this.wave > this.maxWaves) {
-                    this.levelComplete = true;
-                    this.displayLevelComplete();
-                    return;
-                }
-
-                this.waveActive = true;
-                this.waveEnemiesDefeated = 0;
-
-                // Wave difficulty scaling
-                const baseEnemyCount = 3 + (this.wave - 1) * 2;
-                this.waveEnemyCount = baseEnemyCount;
-
-                // Spawn enemies
-                for (let i = 0; i < baseEnemyCount; i++) {
-                    this.spawnRandomEnemy();
-                }
-
-                this.updateHUD();
-            }
-
-            spawnRandomEnemy() {
-                const sides = ['top', 'bottom', 'left', 'right'];
-                const side = sides[Math.floor(Math.random() * sides.length)];
-                let x, y;
-
-                switch (side) {
-                    case 'top':
-                        x = Math.random() * 800;
-                        y = -20;
-                        break;
-                    case 'bottom':
-                        x = Math.random() * 800;
-                        y = 620;
-                        break;
-                    case 'left':
-                        x = -20;
-                        y = Math.random() * 600;
-                        break;
-                    case 'right':
-                        x = 820;
-                        y = Math.random() * 600;
-                        break;
-                }
-
-                // Create enemy as red rectangle (simple and reliable)
-                const enemy = this.add.rectangle(x, y, 18, 18, 0xff3333);
-                this.physics.add.existing(enemy);
-                enemy.health = 1;
-                enemy.speed = 100 + Math.random() * 50;
-                this.enemies.add(enemy);
-            }
-
-            update() {
-                if (this.gameOver || this.levelComplete) return;
-
-                this.handlePlayerMovement();
-                this.updateCrosshair();
-                this.updateGunPosition();
-                this.updateEnemyBehavior();
-                this.checkWaveComplete();
-            }
-
-            updateGunPosition() {
-                const angle = Phaser.Math.Angle.Between(
-                    this.player.x, this.player.y,
-                    this.input.mousePointer.x, this.input.mousePointer.y
-                );
-
-                const gunX = this.player.x + Math.cos(angle) * 15;
-                const gunY = this.player.y + Math.sin(angle) * 15;
-                this.playerGun.x = gunX;
-                this.playerGun.y = gunY;
-                this.playerGun.rotation = angle;
-            }
-
-            handlePlayerMovement() {
-                let vx = 0;
-                let vy = 0;
-
-                if (this.cursors.left.isDown) vx = -this.player.speed;
-                if (this.cursors.right.isDown) vx = this.player.speed;
-                if (this.cursors.up.isDown) vy = -this.player.speed;
-                if (this.cursors.down.isDown) vy = this.player.speed;
-
-                this.player.body.setVelocity(vx, vy);
-
-                // Player visual feedback
-                if (vx !== 0 || vy !== 0) {
-                    this.player.setAlpha(0.9);
-                } else {
-                    this.player.setAlpha(1);
-                }
-            }
-
-            updateCrosshair() {
-                this.crosshair.x = this.input.mousePointer.x;
-                this.crosshair.y = this.input.mousePointer.y;
-            }
-
-            shoot() {
-                if (this.gameOver || this.levelComplete) return;
-
-                this.playSound('shoot');
-
-                // Create bullet as yellow circle (simple and reliable)
-                const bullet = this.add.circle(this.player.x, this.player.y, 3, 0xffff00);
-                this.physics.add.existing(bullet);
-
-                // Direction toward mouse
-                const angle = Phaser.Math.Angle.Between(
-                    this.player.x, this.player.y,
-                    this.input.mousePointer.x, this.input.mousePointer.y
-                );
-
-                const speed = 500;
-                bullet.body.setVelocity(Math.cos(angle) * speed, Math.sin(angle) * speed);
-
-                this.bullets.add(bullet);
-
-                // Remove bullet after 2 seconds
-                this.time.delayedCall(2000, () => {
-                    if (bullet.active) bullet.destroy();
-                });
-            }
-
-            updateEnemyBehavior() {
-                this.enemies.children.entries.forEach(enemy => {
-                    // Move toward player
-                    const angle = Phaser.Math.Angle.Between(
-                        enemy.x, enemy.y,
-                        this.player.x, this.player.y
-                    );
-
-                    enemy.setVelocity(
-                        Math.cos(angle) * enemy.speed,
-                        Math.sin(angle) * enemy.speed
-                    );
-
-                    // Remove if off-screen for too long
-                    if (Phaser.Math.Distance.Between(enemy.x, enemy.y, this.player.x, this.player.y) > 1000) {
-                        enemy.destroy();
-                    }
-                });
-            }
-
-            bulletHitEnemy(bullet, enemy) {
-                bullet.destroy();
-                enemy.health -= 1;
-
-                this.playSound('hit');
-
-                if (enemy.health <= 0) {
-                    this.score += 100;
-                    this.waveEnemiesDefeated += 1;
-                    this.enemiesDefeated += 1;
-
-                    this.playSound('explosion');
-
-                    // Hit effect
-                    this.add.particles(0xff3333).createEmitter({
-                        speed: { min: -200, max: 200 },
-                        angle: { min: 260, max: 280 },
-                        scale: { start: 0.5, end: 0 },
-                        lifespan: 300,
-                        gravityY: 300
-                    }).emitParticleAt(enemy.x, enemy.y, 5);
-
-                    enemy.destroy();
-                    this.updateHUD();
-                }
-            }
-
-            playerHitEnemy(player, enemy) {
-                this.health -= 1;
-                enemy.destroy();
-
-                this.playSound('damage');
-
-                // Flash effect
-                this.cameras.main.shake(100, 0.01);
-                this.player.setTint(0xff6666);
-                this.time.delayedCall(200, () => this.player.clearTint());
-
-                this.updateHUD();
-
-                if (this.health <= 0) {
-                    this.playSound('gameOver');
-                    this.displayGameOver();
-                }
-            }
-
-            checkWaveComplete() {
-                if (this.waveActive && this.enemies.countActive() === 0 && this.waveEnemiesDefeated === this.waveEnemyCount) {
-                    this.waveActive = false;
-                    this.wave += 1;
-
-                    // Delay before next wave
-                    this.time.delayedCall(1500, () => {
-                        this.startWave();
-                    });
-                }
-            }
-
-            displayGameOver() {
-                this.gameOver = true;
-                this.stopBackgroundMusic();
-                this.input.off('pointerdown');
-
-                const bg = this.add.rectangle(400, 300, 800, 600, 0x000000, 0.8);
-                bg.setDepth(500);
-
-                const text = this.add.text(400, 250, 'GAME OVER', {
-                    fontSize: '48px',
-                    fill: '#ff3333',
-                    fontFamily: 'monospace',
-                    fontStyle: 'bold'
-                }).setOrigin(0.5).setDepth(501);
-
-                const stats = this.add.text(400, 350, `
-Level Reached: ${this.level}
-Enemies Defeated: ${this.enemiesDefeated}
-Final Score: ${this.score}
-                `, {
-                    fontSize: '20px',
-                    fill: '#00ff00',
-                    fontFamily: 'monospace',
-                    align: 'center'
-                }).setOrigin(0.5).setDepth(501);
-
-                const hint = this.add.text(400, 500, 'Refresh to play again', {
-                    fontSize: '14px',
-                    fill: '#ffaa00',
-                    fontFamily: 'monospace'
-                }).setOrigin(0.5).setDepth(501);
-            }
-
-            displayLevelComplete() {
-                this.levelComplete = true;
-                this.stopBackgroundMusic();
-                this.input.off('pointerdown');
-
-                this.playSound('levelComplete');
-
-                const bg = this.add.rectangle(400, 300, 800, 600, 0x000000, 0.8);
-                bg.setDepth(500);
-
-                const text = this.add.text(400, 200, 'LEVEL COMPLETE!', {
-                    fontSize: '48px',
-                    fill: '#00ff00',
-                    fontFamily: 'monospace',
-                    fontStyle: 'bold'
-                }).setOrigin(0.5).setDepth(501);
-
-                const stats = this.add.text(400, 300, `
-Enemies Defeated: ${this.enemiesDefeated}
-Total Score: ${this.score}
-
-⭐ AWESOME JOB! ⭐
-                `, {
-                    fontSize: '24px',
-                    fill: '#ffff00',
-                    fontFamily: 'monospace',
-                    align: 'center'
-                }).setOrigin(0.5).setDepth(501);
-
-                const hint = this.add.text(400, 500, 'Refresh to play again', {
-                    fontSize: '14px',
-                    fill: '#ffaa00',
-                    fontFamily: 'monospace'
-                }).setOrigin(0.5).setDepth(501);
+                this.wave++;
+                this.time.delayedCall(1500, () => this.startWave());
             }
         }
 
-        const config = {
-            type: Phaser.AUTO,
-            width: 800,
-            height: 600,
-            parent: 'game-container',
-            physics: {
-                default: 'arcade',
-                arcade: {
-                    gravity: { y: 0 },
-                    debug: false
-                }
-            },
-            scene: GameScene
-        };
+        // ───────── SHOOTING ─────────
+        shoot() {
+            if (this.isGameOver || this.isLevelComplete) return;
+            this.sfx('shoot');
 
-        const game = new Phaser.Game(config);
+            const bullet = this.physics.add.sprite(this.player.x, this.player.y, 'bullet');
+            this.bullets.add(bullet);
+
+            const angle = Phaser.Math.Angle.Between(
+                this.player.x, this.player.y,
+                this.input.mousePointer.x, this.input.mousePointer.y
+            );
+            bullet.setVelocity(Math.cos(angle) * 500, Math.sin(angle) * 500);
+
+            this.time.delayedCall(2000, () => { if (bullet.active) bullet.destroy(); });
+        }
+
+        // ───────── COLLISIONS ─────────
+        bulletHitEnemy(bullet, enemy) {
+            bullet.destroy();
+            enemy.hp--;
+            this.sfx('hit');
+
+            if (enemy.hp <= 0) {
+                this.score += 100;
+                this.waveEnemiesDefeated++;
+                this.enemiesDefeated++;
+                this.sfx('explosion');
+
+                // Death flash: briefly show white then destroy
+                enemy.setTint(0xffffff);
+                this.time.delayedCall(60, () => { if (enemy.active) enemy.destroy(); });
+                this.refreshHUD();
+            }
+        }
+
+        playerHitEnemy(player, enemy) {
+            enemy.destroy();
+            this.health--;
+            this.waveEnemiesDefeated++;
+            this.sfx('damage');
+
+            this.cameras.main.shake(100, 0.01);
+            this.player.setTint(0xff6666);
+            this.time.delayedCall(200, () => this.player.clearTint());
+            this.refreshHUD();
+
+            if (this.health <= 0) {
+                this.sfx('gameOver');
+                this.showGameOver();
+            }
+        }
+
+        // ───────── END SCREENS ─────────
+        showGameOver() {
+            this.isGameOver = true;
+            this.stopBGMusic();
+            this.player.setVelocity(0, 0);
+
+            const bg = this.add.rectangle(400, 300, 800, 600, 0x000000, 0.85).setDepth(500);
+            this.add.text(400, 200, 'GAME OVER', { fontSize: '48px', color: '#ff3333', fontFamily: 'monospace', fontStyle: 'bold' })
+                .setOrigin(0.5).setDepth(501);
+            this.add.text(400, 300, 'Level: ' + this.level + '  Wave: ' + (this.wave) + '\nEnemies: ' + this.enemiesDefeated + '\nScore: ' + this.score, {
+                fontSize: '20px', color: '#00ff00', fontFamily: 'monospace', align: 'center'
+            }).setOrigin(0.5).setDepth(501);
+
+            const retry = this.add.text(400, 450, '[ PLAY AGAIN ]', { fontSize: '24px', color: '#ffaa00', fontFamily: 'monospace' })
+                .setOrigin(0.5).setDepth(501).setInteractive({ useHandCursor: true });
+            retry.on('pointerdown', () => this.scene.restart());
+        }
+
+        showLevelComplete() {
+            this.isLevelComplete = true;
+            this.stopBGMusic();
+            this.sfx('levelComplete');
+            this.player.setVelocity(0, 0);
+
+            const bg = this.add.rectangle(400, 300, 800, 600, 0x000000, 0.85).setDepth(500);
+            this.add.text(400, 180, 'LEVEL COMPLETE!', { fontSize: '48px', color: '#00ff00', fontFamily: 'monospace', fontStyle: 'bold' })
+                .setOrigin(0.5).setDepth(501);
+            this.add.text(400, 280, 'Enemies: ' + this.enemiesDefeated + '\nScore: ' + this.score + '\n\nAWESOME JOB!', {
+                fontSize: '24px', color: '#ffff00', fontFamily: 'monospace', align: 'center'
+            }).setOrigin(0.5).setDepth(501);
+
+            const again = this.add.text(400, 450, '[ PLAY AGAIN ]', { fontSize: '24px', color: '#ffaa00', fontFamily: 'monospace' })
+                .setOrigin(0.5).setDepth(501).setInteractive({ useHandCursor: true });
+            again.on('pointerdown', () => this.scene.restart());
+        }
+
+        // ───────── AUDIO (Web Audio API) ─────────
+        getAudioCtx() {
+            if (!window._audioCtx) window._audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            return window._audioCtx;
+        }
+
+        sfx(type) {
+            if (!this.soundOn) return;
+            const ctx = this.getAudioCtx();
+            const now = ctx.currentTime;
+
+            if (type === 'shoot') {
+                const o = ctx.createOscillator(), g = ctx.createGain();
+                o.connect(g); g.connect(ctx.destination);
+                o.frequency.setValueAtTime(600, now);
+                o.frequency.exponentialRampToValueAtTime(200, now + 0.06);
+                g.gain.setValueAtTime(0.12, now);
+                g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+                o.start(now); o.stop(now + 0.06);
+            }
+            if (type === 'hit') {
+                const o = ctx.createOscillator(), g = ctx.createGain();
+                o.connect(g); g.connect(ctx.destination);
+                o.type = 'square';
+                o.frequency.setValueAtTime(900, now);
+                o.frequency.exponentialRampToValueAtTime(300, now + 0.08);
+                g.gain.setValueAtTime(0.1, now);
+                g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+                o.start(now); o.stop(now + 0.08);
+            }
+            if (type === 'explosion') {
+                const o = ctx.createOscillator(), g = ctx.createGain();
+                o.connect(g); g.connect(ctx.destination);
+                o.type = 'sawtooth';
+                o.frequency.setValueAtTime(150, now);
+                o.frequency.exponentialRampToValueAtTime(40, now + 0.25);
+                g.gain.setValueAtTime(0.15, now);
+                g.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+                o.start(now); o.stop(now + 0.25);
+            }
+            if (type === 'damage') {
+                const o = ctx.createOscillator(), g = ctx.createGain();
+                o.connect(g); g.connect(ctx.destination);
+                o.frequency.setValueAtTime(250, now);
+                o.frequency.exponentialRampToValueAtTime(80, now + 0.2);
+                g.gain.setValueAtTime(0.2, now);
+                g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+                o.start(now); o.stop(now + 0.2);
+            }
+            if (type === 'gameOver') {
+                [400, 300, 200, 100].forEach((f, i) => {
+                    const o = ctx.createOscillator(), g = ctx.createGain();
+                    o.connect(g); g.connect(ctx.destination);
+                    o.frequency.setValueAtTime(f, now + i * 0.15);
+                    g.gain.setValueAtTime(0.15, now + i * 0.15);
+                    g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.15 + 0.2);
+                    o.start(now + i * 0.15); o.stop(now + i * 0.15 + 0.2);
+                });
+            }
+            if (type === 'levelComplete') {
+                [523, 659, 784, 1047].forEach((f, i) => {
+                    const o = ctx.createOscillator(), g = ctx.createGain();
+                    o.connect(g); g.connect(ctx.destination);
+                    o.frequency.setValueAtTime(f, now + i * 0.15);
+                    g.gain.setValueAtTime(0.12, now + i * 0.15);
+                    g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.15 + 0.25);
+                    o.start(now + i * 0.15); o.stop(now + i * 0.15 + 0.25);
+                });
+            }
+        }
+
+        startBackgroundMusic() {
+            if (!this.musicOn) return;
+            const ctx = this.getAudioCtx();
+            const now = ctx.currentTime;
+            const melody = [
+                { f: 262, d: 0.25 }, { f: 330, d: 0.25 }, { f: 392, d: 0.25 },
+                { f: 330, d: 0.25 }, { f: 294, d: 0.35 }, { f: 262, d: 0.35 },
+            ];
+
+            let t = now;
+            melody.forEach(n => {
+                const o = ctx.createOscillator(), g = ctx.createGain();
+                o.type = 'square';
+                o.connect(g); g.connect(ctx.destination);
+                o.frequency.setValueAtTime(n.f, t);
+                g.gain.setValueAtTime(0.04, t);
+                g.gain.exponentialRampToValueAtTime(0.001, t + n.d);
+                o.start(t); o.stop(t + n.d);
+                this.bgMusicOscs.push(o);
+                t += n.d;
+            });
+
+            const total = melody.reduce((s, n) => s + n.d, 0);
+            this.bgMusicTimer = this.time.delayedCall(total * 1000, () => {
+                if (this.musicOn && !this.isGameOver && !this.isLevelComplete) this.startBackgroundMusic();
+            });
+        }
+
+        stopBGMusic() {
+            this.musicOn = false;
+            this.bgMusicOscs.forEach(o => { try { o.stop(); } catch(e) {} });
+            this.bgMusicOscs = [];
+            if (this.bgMusicTimer) this.bgMusicTimer.destroy();
+        }
+    }
+
+    const config = {
+        type: Phaser.AUTO,
+        width: 800,
+        height: 600,
+        parent: 'game-container',
+        physics: {
+            default: 'arcade',
+            arcade: { gravity: { y: 0 }, debug: false }
+        },
+        scene: GameScene
+    };
+
+    new Phaser.Game(config);
     </script>
 </body>
 </html>
