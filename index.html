@@ -201,7 +201,16 @@ class GameScene extends Phaser.Scene {
         this.cursors = this.input.keyboard.createCursorKeys();
         this.wasd = this.input.keyboard.addKeys('W,A,S,D');
         this.input.mouse.disableContextMenu();
-        this.input.on('pointerdown', (p) => { if (p.leftButtonDown()) this.shoot(); });
+
+        // Shooting: left click OR spacebar
+        this.input.on('pointerdown', (pointer) => {
+            if (pointer.button === 0) this.shoot();
+        });
+        this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+        this.spaceKey.on('down', () => this.shoot());
+
+        // Pause key
+        this.pKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.P);
 
         // Collisions
         this.physics.add.overlap(this.bullets, this.enemies, this.bulletHitEnemy, null, this);
@@ -222,6 +231,66 @@ class GameScene extends Phaser.Scene {
             fontSize: '40px', color: '#ffffff', fontFamily: 'monospace', fontStyle: 'bold'
         }).setOrigin(0.5).setDepth(300).setAlpha(1);
         this.tweens.add({ targets: ann, alpha: 0, duration: 2000, delay: 800, onComplete: () => ann.destroy() });
+
+        // How to Play overlay (Level 1 only)
+        if (this.level === 1) this.showHowToPlay();
+    }
+
+    // ═══════════════════════════════════════════════════════
+    //  HOW TO PLAY
+    // ═══════════════════════════════════════════════════════
+    showHowToPlay() {
+        const els = [];
+
+        const bg = this.add.rectangle(W / 2, H / 2, 460, 380, 0x000000, 0.92).setDepth(400);
+        els.push(bg);
+
+        const title = this.add.text(W / 2, 130, 'HOW TO PLAY', {
+            fontSize: '28px', color: '#00ff00', fontFamily: 'monospace', fontStyle: 'bold'
+        }).setOrigin(0.5).setDepth(401);
+        els.push(title);
+
+        const controls = [
+            '  MOVE     Arrow Keys or WASD',
+            '  AIM      Move your Mouse',
+            '  SHOOT    Left Click or Spacebar',
+            '',
+            '  TIPS',
+            '  Defeat all enemies in each wave',
+            '  Pick up weapons and power-ups',
+            '  Beat all 5 levels to win!',
+            '  Watch out for enemy fire!',
+        ];
+
+        const body = this.add.text(W / 2, H / 2 + 5, controls.join('\n'), {
+            fontSize: '14px', color: '#ffffff', fontFamily: 'monospace', lineSpacing: 6
+        }).setOrigin(0.5).setDepth(401);
+        els.push(body);
+
+        const dismiss = this.add.text(W / 2, 440, '[ CLICK TO START ]', {
+            fontSize: '18px', color: '#ffaa00', fontFamily: 'monospace', fontStyle: 'bold'
+        }).setOrigin(0.5).setDepth(401);
+        els.push(dismiss);
+
+        // Pulse animation on the start button
+        this.tweens.add({ targets: dismiss, alpha: 0.4, yoyo: true, repeat: -1, duration: 600 });
+
+        // Pause the game until dismissed
+        this.physics.pause();
+        this.waveActive = false;
+
+        // Click anywhere or press any key to dismiss
+        const closeHelp = () => {
+            els.forEach(e => e.destroy());
+            this.physics.resume();
+            this.waveActive = true;
+        };
+
+        // Use a one-time listener so it doesn't interfere with shooting
+        this.time.delayedCall(300, () => {
+            const clickOff = this.input.once('pointerdown', closeHelp);
+            const keyOff = this.input.keyboard.once('keydown', closeHelp);
+        });
     }
 
     // ═══════════════════════════════════════════════════════
