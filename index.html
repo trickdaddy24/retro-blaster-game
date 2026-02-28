@@ -29,23 +29,6 @@
     <div id="game-container"></div>
 
     <script>
-        const config = {
-            type: Phaser.AUTO,
-            width: 800,
-            height: 600,
-            parent: 'game-container',
-            physics: {
-                default: 'arcade',
-                arcade: {
-                    gravity: { y: 0 },
-                    debug: false
-                }
-            },
-            scene: GameScene
-        };
-
-        const game = new Phaser.Game(config);
-
         class GameScene extends Phaser.Scene {
             constructor() {
                 super();
@@ -644,6 +627,23 @@ Total Score: ${this.score}
                 }).setOrigin(0.5).setDepth(501);
             }
         }
+
+        const config = {
+            type: Phaser.AUTO,
+            width: 800,
+            height: 600,
+            parent: 'game-container',
+            physics: {
+                default: 'arcade',
+                arcade: {
+                    gravity: { y: 0 },
+                    debug: false
+                }
+            },
+            scene: GameScene
+        };
+
+        const game = new Phaser.Game(config);
     </script>
 </body>
 </html>
