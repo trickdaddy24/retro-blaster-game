@@ -599,10 +599,10 @@ class GameScene extends Phaser.Scene {
     enemyShoot(enemy, angleOffset) {
         if (this.isGameOver) return;
         const a = Phaser.Math.Angle.Between(enemy.x, enemy.y, this.player.x, this.player.y) + (angleOffset || 0);
-        const b = this.physics.add.sprite(enemy.x, enemy.y, 'enemyBullet');
+        const b = this.enemyBullets.create(enemy.x, enemy.y, 'enemyBullet');
         b.setDepth(4);
+        b.body.setAllowGravity(false);
         b.setVelocity(Math.cos(a) * 250, Math.sin(a) * 250);
-        this.enemyBullets.add(b);
         this.time.delayedCall(3000, () => { if (b.active) b.destroy(); });
     }
 
@@ -627,11 +627,11 @@ class GameScene extends Phaser.Scene {
             const offset = (i - (wpn.bullets - 1) / 2) * wpn.spread;
             const finalAngle = baseAngle + offset + (Phaser.Math.FloatBetween(-0.02, 0.02));
 
-            const bullet = this.physics.add.sprite(this.player.x, this.player.y, 'b_' + this.currentWeapon);
+            const bullet = this.bullets.create(this.player.x, this.player.y, 'b_' + this.currentWeapon);
             bullet.setDepth(3);
             bullet.pierce = wpn.pierce;
+            bullet.body.setAllowGravity(false);
             bullet.setVelocity(Math.cos(finalAngle) * wpn.speed, Math.sin(finalAngle) * wpn.speed);
-            this.bullets.add(bullet);
             this.time.delayedCall(2500, () => { if (bullet.active) bullet.destroy(); });
         }
     }

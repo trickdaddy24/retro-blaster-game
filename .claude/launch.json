@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "retro-blaster",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8090", "--directory", "G:\\kvcd\\VSCODE - Main\\Plex Stuff\\retro-blaster-game"],
+      "port": 8090
+    }
+  ]
+}
