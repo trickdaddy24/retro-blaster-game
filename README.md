@@ -1,8 +1,12 @@
+<div align="center">
+
 # RETRO BLASTER
 
 A kid-friendly 2D top-down retro shooter that runs in the browser. No install needed — just open `index.html`.
 
 **Current Version:** `v0.0.2`
+
+</div>
 
 ## How to Play
 
@@ -96,3 +100,9 @@ All sounds are procedurally generated using the Web Audio API — no audio files
 |---|---|---|
 | v0.0.2 | 2026-02-28 | 5 enemy types, 4 weapons, 5 power-ups, 5 levels, boss fights, WASD support |
 | v0.0.1 | 2026-02-28 | Initial release: basic gameplay, sound effects, background music |
+
+---
+
+## License
+
+[MIT](LICENSE) © Minus One Labs
