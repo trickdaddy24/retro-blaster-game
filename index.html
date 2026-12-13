@@ -19,13 +19,78 @@
 <div id="game-container"></div>
 <script>
 // ═══════════════════════════════════════════════════════════
-//  RETRO BLASTER v0.0.2
+//  RETRO BLASTER v0.1.0
 // ═══════════════════════════════════════════════════════════
 
 // ── CONSTANTS ──
 const W = 800, H = 600;
 const PLAYER_SPEED = 250;
 const BULLET_SPEED = 500;
+const WEAPON_ORDER = ['pistol', 'shotgun', 'machinegun', 'laser'];
+const SAVE_KEY = 'retro-blaster-v1';
+
+// Difficulty presets. Easy slows enemy bullets. Hard speeds them up.
+const DIFFICULTY = {
+    easy:   { label: 'EASY',   color: '#44ff44', hp: 8, spdMul: 0.55, countMul: 0.5, hpBonus: 0,   dropRate: 0.35, bossMul: 0.5,  bulletMul: 0.6,  desc: 'Relaxed — more HP, slower enemies' },
+    normal: { label: 'NORMAL', color: '#ffff00', hp: 6, spdMul: 0.75, countMul: 0.7, hpBonus: 0.25, dropRate: 0.25, bossMul: 0.75, bulletMul: 1,    desc: 'Balanced — a fair challenge' },
+    hard:   { label: 'HARD',   color: '#ff8800', hp: 5, spdMul: 1.0,  countMul: 1.0, hpBonus: 0.5,  dropRate: 0.20, bossMul: 1.0,  bulletMul: 1.25, desc: 'Tough — the intended experience' },
+    expert: { label: 'EXPERT', color: '#ff3333', hp: 3, spdMul: 1.3,  countMul: 1.4, hpBonus: 1.0,  dropRate: 0.12, bossMul: 1.5,  bulletMul: 1.45, desc: 'Brutal — for skilled players only' },
+};
+
+function clampVol(v) {
+    const n = Number(v);
+    if (Number.isNaN(n)) return 1;
+    return Math.min(1, Math.max(0, n));
+}
+
+function loadSave() {
+    const blank = { unlocked: 1, scores: [], stars: {}, holdFire: false, calm: false, sfxOn: true, musOn: true, sfxVol: 1, musVol: 1 };
+    try {
+        const raw = localStorage.getItem(SAVE_KEY);
+        const data = raw ? JSON.parse(raw) : {};
+        return {
+            unlocked: Math.min(5, Math.max(1, data.unlocked || 1)),
+            scores: Array.isArray(data.scores) ? data.scores.filter(s => s && typeof s.score === 'number').slice(0, 10) : [],
+            stars: data.stars && typeof data.stars === 'object' ? data.stars : {},
+            holdFire: !!data.holdFire,
+            calm: !!data.calm,
+            sfxOn: data.sfxOn !== false,
+            musOn: data.musOn !== false,
+            sfxVol: clampVol(data.sfxVol === undefined ? 1 : data.sfxVol),
+            musVol: clampVol(data.musVol === undefined ? 1 : data.musVol)
+        };
+    } catch (e) {
+        return blank;
+    }
+}
+
+function writeSave(patch) {
+    const next = Object.assign(loadSave(), patch);
+    localStorage.setItem(SAVE_KEY, JSON.stringify(next));
+    return next;
+}
+
+function scoreQualifies(score, runId) {
+    if (!score || score <= 0) return false;
+    const scores = loadSave().scores;
+    const prev = scores.find(s => runId && s.runId === runId);
+    if (prev && score <= prev.score) return false;
+    const others = scores.filter(s => !runId || s.runId !== runId);
+    if (others.length < 10) return true;
+    return score > others[others.length - 1].score;
+}
+
+function addScore(entry) {
+    const save = loadSave();
+    const prev = save.scores.find(s => entry.runId && s.runId === entry.runId);
+    if (prev && prev.score >= entry.score) return;
+    const scores = save.scores
+        .filter(s => !entry.runId || s.runId !== entry.runId)
+        .concat([entry])
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 10);
+    writeSave({ scores: scores });
+}
 
 // Level themes: background color, waves, enemy pool
 const LEVELS = [
@@ -59,18 +124,224 @@ const POWERUP_COLORS = { rapid: 0xff4444, shield: 0x4488ff, spread: 0xffaa00, he
 const POWERUP_DUR = 5000; // ms
 
 // ═══════════════════════════════════════════════════════════
+//  MENU SCENE
+// ═══════════════════════════════════════════════════════════
+class MenuScene extends Phaser.Scene {
+    constructor() { super('MenuScene'); }
+
+    create() {
+        const save = loadSave();
+        this.pickLevel = 1;
+        this.cameras.main.setBackgroundColor('#0a0e27');
+
+        const g = this.add.graphics();
+        g.lineStyle(1, 0xffffff, 0.03);
+        for (let x = 0; x <= W; x += 40) g.lineBetween(x, 0, x, H);
+        for (let y = 0; y <= H; y += 40) g.lineBetween(0, y, W, y);
+
+        this.add.text(W / 2, 36, 'RETRO BLASTER', {
+            fontSize: '36px', color: '#00ff00', fontFamily: 'monospace', fontStyle: 'bold'
+        }).setOrigin(0.5);
+        this.add.text(W / 2, 68, 'v0.1.0', {
+            fontSize: '12px', color: '#448844', fontFamily: 'monospace'
+        }).setOrigin(0.5);
+
+        this.add.text(W / 2, 96, 'LEVEL', {
+            fontSize: '13px', color: '#ffffff', fontFamily: 'monospace'
+        }).setOrigin(0.5);
+
+        this.levelBgs = [];
+        for (let n = 1; n <= 5; n++) {
+            const x = 200 + (n - 1) * 100;
+            const open = n <= save.unlocked;
+            const stars = save.stars[String(n)] || 0;
+            const bg = this.add.rectangle(x, 128, 80, 36, open ? 0x113311 : 0x221111, 0.9)
+                .setStrokeStyle(2, open ? 0x00ff00 : 0x553333);
+            const label = this.add.text(x, 122, 'L' + n, {
+                fontSize: '14px', color: open ? '#00ff00' : '#664444', fontFamily: 'monospace', fontStyle: 'bold'
+            }).setOrigin(0.5);
+            const star = this.add.text(x, 138, open ? ('★'.repeat(stars) + '☆'.repeat(3 - stars)) : 'LOCK', {
+                fontSize: '9px', color: open ? '#ffdd55' : '#664444', fontFamily: 'monospace'
+            }).setOrigin(0.5);
+            if (open) {
+                bg.setInteractive({ useHandCursor: true });
+                bg.on('pointerdown', () => {
+                    this.pickLevel = n;
+                    this.levelBgs.forEach((row, i) => {
+                        row.bg.setStrokeStyle(2, (i + 1 === n) ? 0xffff00 : 0x00ff00);
+                    });
+                });
+            }
+            this.levelBgs.push({ bg, label, star });
+        }
+        this.levelBgs[0].bg.setStrokeStyle(2, 0xffff00);
+
+        this.add.text(W / 2, 168, 'SELECT DIFFICULTY', {
+            fontSize: '14px', color: '#ffffff', fontFamily: 'monospace'
+        }).setOrigin(0.5);
+
+        const diffs = ['easy', 'normal', 'hard', 'expert'];
+        let yPos = 204;
+        diffs.forEach((key) => {
+            const d = DIFFICULTY[key];
+            const bg = this.add.rectangle(W / 2, yPos, 420, 40, 0x111122, 0.8)
+                .setStrokeStyle(2, Phaser.Display.Color.HexStringToColor(d.color).color)
+                .setInteractive({ useHandCursor: true });
+            this.add.text(W / 2 - 150, yPos, d.label, {
+                fontSize: '16px', color: d.color, fontFamily: 'monospace', fontStyle: 'bold'
+            }).setOrigin(0, 0.5);
+            this.add.text(W / 2 + 190, yPos, d.desc, {
+                fontSize: '11px', color: '#999999', fontFamily: 'monospace'
+            }).setOrigin(1, 0.5);
+            bg.on('pointerover', () => { bg.setFillStyle(0x222244, 1); });
+            bg.on('pointerout', () => { bg.setFillStyle(0x111122, 0.8); });
+            bg.on('pointerdown', () => {
+                this.scene.start('GameScene', {
+                    difficulty: key,
+                    level: this.pickLevel,
+                    score: 0,
+                    totalKills: 0,
+                    weapon: 'pistol',
+                    owned: ['pistol']
+                });
+            });
+            yPos += 48;
+        });
+
+        const scoreLines = save.scores.slice(0, 5).map((s, i) => {
+            return (i + 1) + '. ' + (s.initials || '???') + '   ' + s.score + '   L' + (s.level || 1);
+        });
+        this.add.text(W / 2, 412, 'HIGH SCORES', {
+            fontSize: '12px', color: '#ffaa00', fontFamily: 'monospace'
+        }).setOrigin(0.5);
+        this.add.text(W / 2, 448, scoreLines.length ? scoreLines.join('\n') : 'No scores yet', {
+            fontSize: '12px', color: '#aaaaaa', fontFamily: 'monospace', align: 'center', lineSpacing: 3
+        }).setOrigin(0.5);
+
+        const hold = this.add.text(160, 530, '', {
+            fontSize: '12px', color: '#88ff88', fontFamily: 'monospace'
+        }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+        const calm = this.add.text(480, 530, '', {
+            fontSize: '12px', color: '#88ccff', fontFamily: 'monospace'
+        }).setOrigin(0.5).setInteractive({ useHandCursor: true });
+        const paintToggles = () => {
+            const s = loadSave();
+            hold.setText('HOLD-FIRE: ' + (s.holdFire ? 'ON' : 'OFF'));
+            calm.setText('CALM FLASHES: ' + (s.calm ? 'ON' : 'OFF'));
+        };
+        paintToggles();
+        hold.on('pointerdown', () => { writeSave({ holdFire: !loadSave().holdFire }); paintToggles(); });
+        calm.on('pointerdown', () => { writeSave({ calm: !loadSave().calm }); paintToggles(); });
+
+        this.add.text(W / 2, 558, 'WASD move   Mouse aim   Click or Space shoot   1-4 or wheel swap guns   P or Esc pause', {
+            fontSize: '10px', color: '#bbbbbb', fontFamily: 'monospace'
+        }).setOrigin(0.5);
+        this.add.text(W / 2, 578, 'Pad: left stick move, right stick aim, trigger shoot, Start pause', {
+            fontSize: '10px', color: '#bbbbbb', fontFamily: 'monospace'
+        }).setOrigin(0.5);
+    }
+}
+
+class PauseScene extends Phaser.Scene {
+    constructor() { super('PauseScene'); }
+
+    create() {
+        const game = this.scene.get('GameScene');
+        this.add.rectangle(W / 2, H / 2, W, H, 0x000000, 0.82).setDepth(450);
+        this.add.text(W / 2, 120, 'PAUSED', {
+            fontSize: '42px', color: '#00ff00', fontFamily: 'monospace', fontStyle: 'bold'
+        }).setOrigin(0.5).setDepth(452);
+
+        const resume = this.button(W / 2, 210, 'RESUME', '#00ff00', () => {
+            game.paused = false;
+            this.scene.stop();
+            game.scene.resume();
+        });
+        const restart = this.button(W / 2, 270, 'RESTART LEVEL', '#ffaa00', () => {
+            const data = game.carry({
+                level: game.level,
+                score: game.levelStartScore,
+                totalKills: game.levelStartKills,
+                weapon: 'pistol',
+                owned: ['pistol']
+            });
+            this.scene.stop();
+            game.scene.stop();
+            this.scene.start('GameScene', data);
+        });
+
+        this.add.text(W / 2, 330, 'SETTINGS', {
+            fontSize: '14px', color: '#ffffff', fontFamily: 'monospace'
+        }).setOrigin(0.5).setDepth(452);
+        const hold = this.add.text(W / 2, 370, '', {
+            fontSize: '16px', color: '#88ff88', fontFamily: 'monospace'
+        }).setOrigin(0.5).setDepth(452).setInteractive({ useHandCursor: true });
+        const calm = this.add.text(W / 2, 410, '', {
+            fontSize: '16px', color: '#88ccff', fontFamily: 'monospace'
+        }).setOrigin(0.5).setDepth(452).setInteractive({ useHandCursor: true });
+        const paint = () => {
+            const s = loadSave();
+            hold.setText('HOLD-FIRE: ' + (s.holdFire ? 'ON' : 'OFF'));
+            calm.setText('CALM FLASHES: ' + (s.calm ? 'ON' : 'OFF'));
+            game.holdFire = s.holdFire;
+            game.calm = s.calm;
+        };
+        paint();
+        hold.on('pointerdown', () => { writeSave({ holdFire: !loadSave().holdFire }); paint(); });
+        calm.on('pointerdown', () => { writeSave({ calm: !loadSave().calm }); paint(); });
+
+        this.input.keyboard.on('keydown-ESC', () => resume.emit('pointerdown'));
+        this.input.keyboard.on('keydown-P', () => resume.emit('pointerdown'));
+        this.padWas = false;
+    }
+
+    button(x, y, label, color, onClick) {
+        const bg = this.add.rectangle(x, y, 280, 42, 0x111122, 0.95)
+            .setStrokeStyle(2, 0x00ff00)
+            .setDepth(451)
+            .setInteractive({ useHandCursor: true });
+        this.add.text(x, y, label, {
+            fontSize: '18px', color: color, fontFamily: 'monospace', fontStyle: 'bold'
+        }).setOrigin(0.5).setDepth(452);
+        bg.on('pointerdown', onClick);
+        return bg;
+    }
+
+    update() {
+        const pad = this.input.gamepad && this.input.gamepad.total ? this.input.gamepad.getPad(0) : null;
+        const start = !!(pad && pad.buttons[9] && pad.buttons[9].pressed);
+        if (start && !this.padWas) {
+            const game = this.scene.get('GameScene');
+            game.paused = false;
+            this.scene.stop();
+            game.scene.resume();
+        }
+        this.padWas = start;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  GAME SCENE
+// ═══════════════════════════════════════════════════════════
 class GameScene extends Phaser.Scene {
     constructor() { super('GameScene'); }
 
     init(data) {
+        const save = loadSave();
         this.level = data.level || 1;
         this.score = data.score || 0;
+        this.levelStartScore = this.score;
         this.totalKills = data.totalKills || 0;
+        this.levelStartKills = this.totalKills;
+        this.owned = (data.owned && data.owned.length) ? data.owned.slice() : ['pistol'];
         this.currentWeapon = data.weapon || 'pistol';
+        if (this.owned.indexOf(this.currentWeapon) === -1) this.owned.unshift(this.currentWeapon);
+        this.diffKey = data.difficulty || 'normal';
+        this.diff = DIFFICULTY[this.diffKey] || DIFFICULTY.normal;
 
         this.wave = 1;
-        this.health = 5;
-        this.maxHealth = 5;
+        this.health = this.diff.hp;
+        this.maxHealth = this.diff.hp;
         this.waveEnemyCount = 0;
         this.waveEnemiesDefeated = 0;
         this.waveActive = false;
@@ -81,12 +352,52 @@ class GameScene extends Phaser.Scene {
         this.rapidActive = false;
         this.spreadActive = false;
         this.speedActive = false;
-        this.soundOn = (data.soundOn !== undefined) ? data.soundOn : true;
-        this.musicOn = (data.musicOn !== undefined) ? data.musicOn : true;
+        this.buffUntil = { rapid: 0, spread: 0, speed: 0 };
+        this.soundOn = (data.soundOn !== undefined) ? data.soundOn : save.sfxOn;
+        this.musicOn = (data.musicOn !== undefined) ? data.musicOn : save.musOn;
+        this.sfxVol = (data.sfxVol !== undefined) ? data.sfxVol : save.sfxVol;
+        this.musVol = (data.musVol !== undefined) ? data.musVol : save.musVol;
+        this.holdFire = (data.holdFire !== undefined) ? data.holdFire : save.holdFire;
+        this.calm = (data.calm !== undefined) ? data.calm : save.calm;
         this.bgMusicOscs = [];
         this.bossActive = false;
+        this.bossIncoming = false;
         this.bossRef = null;
         this.enemyBullets = null;
+        this.paused = false;
+        this.helpOpen = false;
+        this.levelTime = 0;
+        this.levelDamage = 0;
+        this.levelKills = 0;
+        this.shotsFired = 0;
+        this.shotsHit = 0;
+        this.bestMoment = 'Clean run';
+        this.bestPts = 0;
+        this.scoreSaved = false;
+        this.levelResult = null;
+        this.runId = data.runId || (Date.now().toString(36) + Math.floor(Math.random() * 1000).toString(36));
+        this.aimX = W / 2;
+        this.aimY = H / 2;
+        this.padFireWas = false;
+        this.padStartWas = false;
+        this.rapidStamp = 0;
+        this.spreadStamp = 0;
+        this.speedStamp = 0;
+    }
+
+    carry(extra) {
+        return Object.assign({
+            difficulty: this.diffKey,
+            soundOn: this.soundOn,
+            musicOn: this.musicOn,
+            sfxVol: this.sfxVol,
+            musVol: this.musVol,
+            holdFire: this.holdFire,
+            calm: this.calm,
+            owned: this.owned.slice(),
+            weapon: this.currentWeapon,
+            runId: this.runId
+        }, extra || {});
     }
 
     // ═══════════════════════════════════════════════════════
@@ -202,15 +513,40 @@ class GameScene extends Phaser.Scene {
         this.wasd = this.input.keyboard.addKeys('W,A,S,D');
         this.input.mouse.disableContextMenu();
 
-        // Shooting: left click OR spacebar
         this.input.on('pointerdown', (pointer) => {
-            if (pointer.button === 0) this.shoot();
+            if (pointer.button !== 0 || this.sliderDrag || this.helpOpen) return;
+            this.shoot();
         });
         this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
-        this.spaceKey.on('down', () => this.shoot());
+        this.spaceKey.on('down', () => { if (!this.holdFire) this.shoot(); });
 
-        // Pause key
         this.pKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.P);
+        this.escKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
+        this.pKey.on('down', () => this.openPause());
+        this.escKey.on('down', () => this.openPause());
+
+        WEAPON_ORDER.forEach((name, i) => {
+            const key = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ONE + i);
+            key.on('down', () => this.selectWeapon(name));
+        });
+        this.input.on('wheel', (pointer, go, dx, dy) => {
+            if (this.paused || this.helpOpen) return;
+            const order = WEAPON_ORDER.filter(w => this.owned.indexOf(w) !== -1);
+            const idx = order.indexOf(this.currentWeapon);
+            const next = (idx + (dy > 0 ? 1 : -1) + order.length) % order.length;
+            this.selectWeapon(order[next]);
+        });
+
+        this.game.events.off('rb-hidden');
+        this.game.events.on('rb-hidden', () => {
+            if (this.scene.isActive()) this.openPause();
+        });
+        if (!window.__rbHideHook) {
+            window.__rbHideHook = true;
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden && window.__rb) window.__rb.events.emit('rb-hidden');
+            });
+        }
 
         // Collisions
         this.physics.add.overlap(this.bullets, this.enemies, this.bulletHitEnemy, null, this);
@@ -230,7 +566,8 @@ class GameScene extends Phaser.Scene {
         const ann = this.add.text(W / 2, H / 2 - 60, 'LEVEL ' + this.level, {
             fontSize: '40px', color: '#ffffff', fontFamily: 'monospace', fontStyle: 'bold'
         }).setOrigin(0.5).setDepth(300).setAlpha(1);
-        this.tweens.add({ targets: ann, alpha: 0, duration: 2000, delay: 800, onComplete: () => ann.destroy() });
+        this.levelAnnounce = ann;
+        this.tweens.add({ targets: ann, alpha: 0, duration: 2000, delay: 800, onComplete: () => { ann.destroy(); if (this.levelAnnounce === ann) this.levelAnnounce = null; } });
 
         // How to Play overlay (Level 1 only)
         if (this.level === 1) this.showHowToPlay();
@@ -252,14 +589,12 @@ class GameScene extends Phaser.Scene {
 
         const controls = [
             '  MOVE     Arrow Keys or WASD',
-            '  AIM      Move your Mouse',
-            '  SHOOT    Left Click or Spacebar',
+            '  AIM      Mouse, or the right stick',
+            '  SHOOT    Click, Space, or a trigger',
+            '  GUNS     Keys 1-4 or the mouse wheel',
+            '  PAUSE    P, Esc, or Start',
             '',
-            '  TIPS',
-            '  Defeat all enemies in each wave',
-            '  Pick up weapons and power-ups',
-            '  Beat all 5 levels to win!',
-            '  Watch out for enemy fire!',
+            '  A yellow arrow shows where enemies enter.',
         ];
 
         const body = this.add.text(W / 2, H / 2 + 5, controls.join('\n'), {
@@ -275,12 +610,13 @@ class GameScene extends Phaser.Scene {
         // Pulse animation on the start button
         this.tweens.add({ targets: dismiss, alpha: 0.4, yoyo: true, repeat: -1, duration: 600 });
 
-        // Pause the game until dismissed
         this.physics.pause();
         this.waveActive = false;
+        this.helpOpen = true;
 
-        // Click anywhere or press any key to dismiss
         const closeHelp = () => {
+            if (!this.helpOpen) return;
+            this.helpOpen = false;
             els.forEach(e => e.destroy());
             this.physics.resume();
             this.waveActive = true;
@@ -303,21 +639,64 @@ class GameScene extends Phaser.Scene {
         this.scoreText = this.add.text(790, 8, '', s).setDepth(200).setOrigin(1, 0);
         this.enemText  = this.add.text(400, 8, '', s).setDepth(200).setOrigin(0.5, 0);
         this.wpnText   = this.add.text(10, 575, '', { fontSize: '13px', color: '#ffaa00', fontFamily: 'monospace' }).setDepth(200);
-        this.buffText  = this.add.text(400, 580, '', { fontSize: '11px', color: '#ffffff', fontFamily: 'monospace' }).setDepth(200).setOrigin(0.5, 1);
+        this.buffText  = this.add.text(400, 568, '', { fontSize: '11px', color: '#ffffff', fontFamily: 'monospace' }).setDepth(200).setOrigin(0.5, 1);
+        this.buffRings = this.add.graphics().setDepth(200);
 
-        // Sound toggle
-        this.sndBtn = this.add.text(790, 578, 'SFX:ON', { fontSize: '11px', color: '#00ff00', fontFamily: 'monospace' })
-            .setDepth(200).setOrigin(1, 1).setInteractive({ useHandCursor: true });
-        this.sndBtn.on('pointerdown', () => { this.soundOn = !this.soundOn; this.sndBtn.setText(this.soundOn ? 'SFX:ON' : 'SFX:OFF'); });
-
-        this.musBtn = this.add.text(730, 578, 'MUS:ON', { fontSize: '11px', color: '#ffaa00', fontFamily: 'monospace' })
-            .setDepth(200).setOrigin(1, 1).setInteractive({ useHandCursor: true });
-        this.musBtn.on('pointerdown', () => {
-            if (this.musicOn) { this.stopBGMusic(); this.musBtn.setText('MUS:OFF'); }
-            else { this.musicOn = true; this.startBGMusic(); this.musBtn.setText('MUS:ON'); }
+        this.sndBtn = this.add.text(560, 586, '', { fontSize: '11px', color: '#00ff00', fontFamily: 'monospace' })
+            .setDepth(200).setOrigin(0, 1).setInteractive({ useHandCursor: true });
+        this.musBtn = this.add.text(560, 572, '', { fontSize: '11px', color: '#ffaa00', fontFamily: 'monospace' })
+            .setDepth(200).setOrigin(0, 1).setInteractive({ useHandCursor: true });
+        this.sndBtn.on('pointerdown', () => {
+            this.soundOn = !this.soundOn;
+            writeSave({ sfxOn: this.soundOn });
+            this.refreshHUD();
         });
-        this.sndBtn.setText(this.soundOn ? 'SFX:ON' : 'SFX:OFF');
-        this.musBtn.setText(this.musicOn ? 'MUS:ON' : 'MUS:OFF');
+        this.musBtn.on('pointerdown', () => {
+            if (this.musicOn) { this.musicOn = false; this.stopBGMusic(); }
+            else { this.musicOn = true; this.startBGMusic(); }
+            writeSave({ musOn: this.musicOn });
+            this.refreshHUD();
+        });
+        this.makeSlider(640, 580, 'sfx');
+        this.makeSlider(640, 566, 'mus');
+        this.refreshHUD();
+    }
+
+    makeSlider(x, y, which) {
+        const track = this.add.rectangle(x, y, 90, 8, 0x333333).setDepth(200).setOrigin(0, 0.5).setInteractive({ useHandCursor: true });
+        const knob = this.add.rectangle(x, y, 8, 14, which === 'sfx' ? 0x00ff00 : 0xffaa00).setDepth(201).setOrigin(0.5);
+        const setFromPointer = (px) => {
+            const t = Math.min(1, Math.max(0, (px - x) / 90));
+            if (which === 'sfx') { this.sfxVol = t; writeSave({ sfxVol: t }); }
+            else { this.musVol = t; writeSave({ musVol: t }); }
+            this.placeKnob(knob, x, t);
+        };
+        track.on('pointerdown', (p, lx, ly, event) => {
+        this.sliderDrag = which;
+        if (event && event.stopPropagation) event.stopPropagation();
+        setFromPointer(p.x);
+    });
+        this.input.on('pointermove', (p) => { if (this.sliderDrag === which) setFromPointer(p.x); });
+        this.input.on('pointerup', () => { if (this.sliderDrag === which) this.sliderDrag = null; });
+        this.placeKnob(knob, x, which === 'sfx' ? this.sfxVol : this.musVol);
+    }
+
+    placeKnob(knob, x, t) {
+        knob.x = x + t * 90;
+    }
+
+    openPause() {
+        if (this.paused || this.isGameOver || this.isLevelComplete || this.helpOpen) return;
+        this.paused = true;
+        if (this.levelAnnounce) { this.levelAnnounce.destroy(); this.levelAnnounce = null; }
+        this.scene.launch('PauseScene');
+        this.scene.pause();
+    }
+
+    selectWeapon(name) {
+        if (this.paused || this.helpOpen) return;
+        if (this.owned.indexOf(name) === -1) return;
+        this.currentWeapon = name;
         this.refreshHUD();
     }
 
@@ -338,6 +717,31 @@ class GameScene extends Phaser.Scene {
         if (this.spreadActive) buffs.push('SPREAD');
         if (this.speedActive) buffs.push('SPEED');
         this.buffText.setText(buffs.join(' | '));
+        this.sndBtn.setText(this.soundOn ? 'SFX' : 'SFX OFF');
+        this.musBtn.setText(this.musicOn ? 'MUS' : 'MUS OFF');
+        this.drawBuffRings();
+    }
+
+    drawBuffRings() {
+        if (!this.buffRings) return;
+        this.buffRings.clear();
+        const kinds = ['rapid', 'spread', 'speed'];
+        const colors = { rapid: 0xff4444, spread: 0xffaa00, speed: 0xffff00 };
+        let shown = 0;
+        const now = this.time.now;
+        kinds.forEach((k) => {
+            if (!this[k + 'Active']) return;
+            const left = Math.max(0, this.buffUntil[k] - now);
+            const pct = Math.max(0, Math.min(1, left / POWERUP_DUR));
+            const x = 360 + shown * 28;
+            this.buffRings.lineStyle(3, 0x333333, 0.9);
+            this.buffRings.strokeCircle(x, 552, 8);
+            this.buffRings.lineStyle(3, colors[k], 1);
+            this.buffRings.beginPath();
+            this.buffRings.arc(x, 552, 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct, false);
+            this.buffRings.strokePath();
+            shown++;
+        });
     }
 
     // ═══════════════════════════════════════════════════════
@@ -353,12 +757,12 @@ class GameScene extends Phaser.Scene {
         this.waveActive = true;
         this.waveEnemiesDefeated = 0;
 
-        // Scale difficulty
+        // Scale difficulty (count multiplied by difficulty setting)
         const base = 3 + (this.wave - 1) * 2 + (this.level - 1) * 2;
-        this.waveEnemyCount = base;
+        this.waveEnemyCount = Math.max(1, Math.round(base * this.diff.countMul));
 
         for (let i = 0; i < this.waveEnemyCount; i++) {
-            this.time.delayedCall(i * 350, () => this.spawnEnemy());
+            this.time.delayedCall(i * 700, () => this.warnThenSpawn());
         }
 
         // Weapon pickup chance every 3rd wave
@@ -377,12 +781,26 @@ class GameScene extends Phaser.Scene {
         return { x: W + 20, y: Phaser.Math.Between(20, H - 20) };
     }
 
-    spawnEnemy() {
+    warnThenSpawn() {
+        if (this.isGameOver || this.isLevelComplete) return;
+        const pos = this.getSpawnPos();
+        const arrow = this.add.triangle(0, 0, 0, 10, 8, 0, 16, 10, 0xffee55).setDepth(20);
+        const margin = 18;
+        if (pos.y < 0) { arrow.setPosition(Phaser.Math.Clamp(pos.x, margin, W - margin), margin); arrow.setRotation(0); }
+        else if (pos.y > H) { arrow.setPosition(Phaser.Math.Clamp(pos.x, margin, W - margin), H - margin); arrow.setRotation(Math.PI); }
+        else if (pos.x < 0) { arrow.setPosition(margin, Phaser.Math.Clamp(pos.y, margin, H - margin)); arrow.setRotation(-Math.PI / 2); }
+        else { arrow.setPosition(W - margin, Phaser.Math.Clamp(pos.y, margin, H - margin)); arrow.setRotation(Math.PI / 2); }
+        this.time.delayedCall(420, () => {
+            if (arrow.active) arrow.destroy();
+            this.spawnEnemy(pos);
+        });
+    }
+
+    spawnEnemy(pos) {
         if (this.isGameOver || this.isLevelComplete) return;
         const lvl = LEVELS[this.level - 1];
         const pool = lvl.enemies;
 
-        // Weighted random: basic is most common early
         let type;
         if (this.wave <= 2 && this.level === 1) {
             type = 'basic';
@@ -391,13 +809,13 @@ class GameScene extends Phaser.Scene {
         }
 
         const def = ENEMY_DEFS[type];
-        const pos = this.getSpawnPos();
+        if (!pos) pos = this.getSpawnPos();
         const enemy = this.physics.add.sprite(pos.x, pos.y, def.tex);
         enemy.setDepth(5);
         enemy.enemyType = type;
-        enemy.hp = def.hp + Math.floor((this.level - 1) * 0.5); // scale HP with level
+        enemy.hp = def.hp + Math.floor((this.level - 1) * this.diff.hpBonus); // scale HP with level + difficulty
         enemy.maxHp = enemy.hp;
-        enemy.spd = Phaser.Math.Between(def.spd[0], def.spd[1]);
+        enemy.spd = Math.round(Phaser.Math.Between(def.spd[0], def.spd[1]) * this.diff.spdMul);
         enemy.pts = def.pts;
         enemy.shootTimer = 0;
         enemy.zigTimer = 0;
@@ -409,8 +827,24 @@ class GameScene extends Phaser.Scene {
     //  BOSS
     // ═══════════════════════════════════════════════════════
     spawnBoss() {
+        this.bossIncoming = true;
         this.bossActive = true;
-        const bossHp = (this.level === 3) ? 25 : 50;
+        this.waveActive = false;
+        const ann = this.add.text(W / 2, H / 2, 'BOSS INCOMING', {
+            fontSize: '32px', color: '#ff0066', fontFamily: 'monospace', fontStyle: 'bold'
+        }).setOrigin(0.5).setDepth(300);
+        const arrow = this.add.triangle(W / 2, 18, 0, 10, 8, 0, 16, 10, 0xffee55).setDepth(301);
+        this.time.delayedCall(1100, () => {
+            if (ann.active) ann.destroy();
+            if (arrow.active) arrow.destroy();
+            this.bossIncoming = false;
+            this.placeBoss();
+        });
+    }
+
+    placeBoss() {
+        const baseHp = (this.level === 3) ? 25 : 50;
+        const bossHp = Math.max(8, Math.round(baseHp * this.diff.bossMul));
 
         const boss = this.physics.add.sprite(W / 2, -60, 'boss');
         boss.setDepth(8);
@@ -432,17 +866,14 @@ class GameScene extends Phaser.Scene {
         this.bossLabel = this.add.text(W / 2, 42, (this.level === 3) ? 'BOSS' : 'FINAL BOSS', {
             fontSize: '12px', color: '#ff0066', fontFamily: 'monospace', fontStyle: 'bold'
         }).setOrigin(0.5, 1).setDepth(200);
+        const barLeft = W / 2 - 100;
+        this.bossTick25 = this.add.rectangle(barLeft + 50, 55, 2, 16, 0xffffff).setDepth(202);
+        this.bossTick50 = this.add.rectangle(barLeft + 100, 55, 2, 16, 0xffffff).setDepth(202);
 
         this.waveEnemyCount = 1;
         this.waveEnemiesDefeated = 0;
         this.waveActive = true;
         this.refreshHUD();
-
-        // Boss announce
-        const ann = this.add.text(W / 2, H / 2, 'WARNING: BOSS INCOMING!', {
-            fontSize: '28px', color: '#ff0066', fontFamily: 'monospace', fontStyle: 'bold'
-        }).setOrigin(0.5).setDepth(300);
-        this.tweens.add({ targets: ann, alpha: 0, duration: 2000, delay: 1000, onComplete: () => ann.destroy() });
     }
 
     updateBossHpBar() {
@@ -452,9 +883,10 @@ class GameScene extends Phaser.Scene {
     }
 
     destroyBossUI() {
-        if (this.bossHpBg) this.bossHpBg.destroy();
-        if (this.bossHpBar) this.bossHpBar.destroy();
-        if (this.bossLabel) this.bossLabel.destroy();
+        [this.bossHpBg, this.bossHpBar, this.bossLabel, this.bossTick25, this.bossTick50].forEach((obj) => {
+            if (obj) obj.destroy();
+        });
+        this.bossHpBg = this.bossHpBar = this.bossLabel = this.bossTick25 = this.bossTick50 = null;
     }
 
     // ═══════════════════════════════════════════════════════
@@ -462,23 +894,57 @@ class GameScene extends Phaser.Scene {
     // ═══════════════════════════════════════════════════════
     update(time, delta) {
         if (this.isGameOver || this.isLevelComplete) return;
+        if (!this.helpOpen) this.levelTime += delta;
+        this.drawBuffRings();
 
-        // Player movement
         const spd = this.speedActive ? PLAYER_SPEED * 1.6 : PLAYER_SPEED;
         let vx = 0, vy = 0;
         if (this.cursors.left.isDown || this.wasd.A.isDown) vx = -spd;
         if (this.cursors.right.isDown || this.wasd.D.isDown) vx = spd;
         if (this.cursors.up.isDown || this.wasd.W.isDown) vy = -spd;
         if (this.cursors.down.isDown || this.wasd.S.isDown) vy = spd;
+
+        const pad = (this.input.gamepad && this.input.gamepad.total) ? this.input.gamepad.getPad(0) : null;
+        const dead = 0.28;
+        if (pad) {
+            const lx = pad.axes.length > 0 ? pad.axes[0].getValue() : 0;
+            const ly = pad.axes.length > 1 ? pad.axes[1].getValue() : 0;
+            if (Math.abs(lx) > dead) vx = lx * spd;
+            if (Math.abs(ly) > dead) vy = ly * spd;
+        }
         this.player.setVelocity(vx, vy);
 
-        // Crosshair
-        this.crosshair.x = this.input.mousePointer.x;
-        this.crosshair.y = this.input.mousePointer.y;
+        let ax = this.input.mousePointer.x;
+        let ay = this.input.mousePointer.y;
+        if (pad && pad.axes.length > 3) {
+            const rx = pad.axes[2].getValue();
+            const ry = pad.axes[3].getValue();
+            if (Math.hypot(rx, ry) > dead) {
+                ax = this.player.x + rx * 220;
+                ay = this.player.y + ry * 220;
+            }
+        }
+        this.aimX = ax;
+        this.aimY = ay;
+        this.crosshair.x = ax;
+        this.crosshair.y = ay;
+        this.player.setRotation(Phaser.Math.Angle.Between(this.player.x, this.player.y, ax, ay));
 
-        // Rotate player toward mouse
-        const aim = Phaser.Math.Angle.Between(this.player.x, this.player.y, this.input.mousePointer.x, this.input.mousePointer.y);
-        this.player.setRotation(aim);
+        if (!this.helpOpen && !this.sliderDrag) {
+            if (this.holdFire) {
+                const mouseDown = this.input.mousePointer.leftButtonDown();
+                const spaceDown = this.spaceKey && this.spaceKey.isDown;
+                if (mouseDown || spaceDown) this.shoot();
+            }
+            if (pad) {
+                const leftTrig = pad.buttons[6] && (pad.buttons[6].pressed || pad.buttons[6].value > 0.5);
+                const rightTrig = pad.buttons[7] && (pad.buttons[7].pressed || pad.buttons[7].value > 0.5);
+                if (leftTrig || rightTrig) this.shoot();
+                const start = !!(pad.buttons[9] && pad.buttons[9].pressed);
+                if (start && !this.padStartWas) this.openPause();
+                this.padStartWas = start;
+            }
+        }
 
         // Shield visual
         if (this.shieldActive) {
@@ -563,6 +1029,13 @@ class GameScene extends Phaser.Scene {
                 const hpPct = e.hp / e.maxHp;
                 if (hpPct <= 0.25) e.phase = 3;
                 else if (hpPct <= 0.5) e.phase = 2;
+                if (e.phase !== e.shownPhase) {
+                    e.shownPhase = e.phase;
+                    if (this.bossLabel && e.phase > 1) {
+                        const name = (this.level === 3) ? 'BOSS' : 'FINAL BOSS';
+                        this.bossLabel.setText(name + '  ·  PHASE ' + e.phase);
+                    }
+                }
 
                 // Move in pattern
                 if (e.y < 100) {
@@ -588,7 +1061,7 @@ class GameScene extends Phaser.Scene {
                     }
                     if (e.phase >= 3) {
                         // Spawn minions occasionally
-                        if (Math.random() < 0.15) this.spawnEnemy();
+                        if (Math.random() < 0.15) this.warnThenSpawn();
                     }
                 }
                 this.updateBossHpBar();
@@ -602,7 +1075,8 @@ class GameScene extends Phaser.Scene {
         const b = this.enemyBullets.create(enemy.x, enemy.y, 'enemyBullet');
         b.setDepth(4);
         b.body.setAllowGravity(false);
-        b.setVelocity(Math.cos(a) * 250, Math.sin(a) * 250);
+        const bulletSpd = 250 * (this.diff.bulletMul || 1);
+        b.setVelocity(Math.cos(a) * bulletSpd, Math.sin(a) * bulletSpd);
         this.time.delayedCall(3000, () => { if (b.active) b.destroy(); });
     }
 
@@ -610,7 +1084,7 @@ class GameScene extends Phaser.Scene {
     //  SHOOTING
     // ═══════════════════════════════════════════════════════
     shoot() {
-        if (this.isGameOver || this.isLevelComplete || !this.canShoot) return;
+        if (this.isGameOver || this.isLevelComplete || this.helpOpen || !this.canShoot) return;
 
         let wpn = { ...WEAPONS[this.currentWeapon] };
         if (this.rapidActive) wpn.cooldown = Math.max(50, wpn.cooldown * 0.4);
@@ -621,7 +1095,7 @@ class GameScene extends Phaser.Scene {
 
         this.sfx('shoot');
 
-        const baseAngle = Phaser.Math.Angle.Between(this.player.x, this.player.y, this.input.mousePointer.x, this.input.mousePointer.y);
+        const baseAngle = Phaser.Math.Angle.Between(this.player.x, this.player.y, this.aimX, this.aimY);
 
         for (let i = 0; i < wpn.bullets; i++) {
             const offset = (i - (wpn.bullets - 1) / 2) * wpn.spread;
@@ -629,6 +1103,7 @@ class GameScene extends Phaser.Scene {
 
             const bullet = this.bullets.create(this.player.x, this.player.y, 'b_' + this.currentWeapon);
             bullet.setDepth(3);
+            this.shotsFired++;
             bullet.pierce = wpn.pierce;
             bullet.body.setAllowGravity(false);
             bullet.setVelocity(Math.cos(finalAngle) * wpn.speed, Math.sin(finalAngle) * wpn.speed);
@@ -641,34 +1116,38 @@ class GameScene extends Phaser.Scene {
     // ═══════════════════════════════════════════════════════
     bulletHitEnemy(bullet, enemy) {
         if (!bullet.active || !enemy.active) return;
+        if (!bullet.countedHit) {
+            bullet.countedHit = true;
+            this.shotsHit++;
+        }
         if (!bullet.pierce) bullet.destroy();
         enemy.hp--;
         this.sfx('hit');
 
-        // Flash on hit
-        enemy.setTint(0xffffff);
-        this.time.delayedCall(80, () => { if (enemy.active) enemy.clearTint(); });
+        if (!this.calm) {
+            enemy.setTint(0xffffff);
+            this.time.delayedCall(80, () => { if (enemy.active) enemy.clearTint(); });
+        }
 
         if (enemy.hp <= 0) {
-            this.score += enemy.pts;
-            this.waveEnemiesDefeated++;
-            this.totalKills++;
+            this.awardKill(enemy);
             this.sfx('explosion');
 
-            // Bomber explosion
             if (enemy.enemyType === 'bomber') {
                 this.bomberExplode(enemy.x, enemy.y);
             }
 
-            // Drop power-up chance (20%)
-            if (Math.random() < 0.2 && enemy.enemyType !== 'boss') {
-                this.spawnPowerup(enemy.x, enemy.y);
+            if (enemy.enemyType !== 'boss') {
+                const base = (this.diff.dropRate != null) ? this.diff.dropRate : 0.2;
+                const low = this.health <= 1;
+                const chance = low ? Math.min(0.85, base + 0.35) : base;
+                if (Math.random() < chance) {
+                    const forceHealth = low && Math.random() < 0.75;
+                    this.spawnPowerup(enemy.x, enemy.y, forceHealth ? 'health' : null);
+                }
             }
 
-            // Boss drops weapon
-            if (enemy.enemyType === 'boss') {
-                this.destroyBossUI();
-            }
+            if (enemy.enemyType === 'boss') this.destroyBossUI();
 
             enemy.destroy();
             this.refreshHUD();
@@ -683,9 +1162,7 @@ class GameScene extends Phaser.Scene {
             this.sfx('hit');
             enemy.hp -= 2;
             if (enemy.hp <= 0) {
-                this.score += enemy.pts;
-                this.waveEnemiesDefeated++;
-                this.totalKills++;
+                this.awardKill(enemy);
                 enemy.destroy();
             }
             this.refreshHUD();
@@ -697,17 +1174,7 @@ class GameScene extends Phaser.Scene {
             this.waveEnemiesDefeated++;
         }
 
-        this.health--;
-        this.sfx('damage');
-        this.cameras.main.shake(120, 0.015);
-        this.player.setTint(0xff6666);
-        this.time.delayedCall(200, () => this.player.clearTint());
-        this.refreshHUD();
-
-        if (this.health <= 0) {
-            this.sfx('gameOver');
-            this.showGameOver();
-        }
+        this.hurtPlayer(120, 0.015);
     }
 
     enemyBulletHitPlayer(bullet, player) {
@@ -721,60 +1188,42 @@ class GameScene extends Phaser.Scene {
             return;
         }
 
-        this.health--;
-        this.sfx('damage');
-        this.cameras.main.shake(80, 0.01);
-        this.player.setTint(0xff6666);
-        this.time.delayedCall(200, () => this.player.clearTint());
-        this.refreshHUD();
-
-        if (this.health <= 0) {
-            this.sfx('gameOver');
-            this.showGameOver();
-        }
+        this.hurtPlayer(80, 0.01);
     }
 
     // ═══════════════════════════════════════════════════════
     //  BOMBER EXPLOSION
     // ═══════════════════════════════════════════════════════
     bomberExplode(x, y) {
-        // Visual
-        const blast = this.add.circle(x, y, 5, 0xff8800, 0.6).setDepth(50);
-        this.tweens.add({
-            targets: blast, scaleX: 6, scaleY: 6, alpha: 0, duration: 400,
-            onComplete: () => blast.destroy()
-        });
+        if (!this.calm) {
+            const blast = this.add.circle(x, y, 5, 0xff8800, 0.6).setDepth(50);
+            this.tweens.add({
+                targets: blast, scaleX: 6, scaleY: 6, alpha: 0, duration: 400,
+                onComplete: () => blast.destroy()
+            });
+        }
 
-        // Damage nearby enemies
         this.enemies.children.iterate((e) => {
-            if (!e || !e.active) return;
+            if (!e || !e.active || e.hp <= 0) return;
             const d = Phaser.Math.Distance.Between(x, y, e.x, e.y);
             if (d < 80) {
                 e.hp -= 2;
                 if (e.hp <= 0) {
-                    this.score += e.pts;
-                    this.waveEnemiesDefeated++;
-                    this.totalKills++;
+                    this.awardKill(e);
                     e.destroy();
                 }
             }
         });
 
-        // Damage player if close
         const pd = Phaser.Math.Distance.Between(x, y, this.player.x, this.player.y);
-        if (pd < 60 && !this.shieldActive) {
-            this.health--;
-            this.sfx('damage');
-            this.refreshHUD();
-            if (this.health <= 0) { this.sfx('gameOver'); this.showGameOver(); }
-        }
+        if (pd < 60 && !this.shieldActive) this.hurtPlayer(0, 0);
     }
 
     // ═══════════════════════════════════════════════════════
     //  POWER-UPS & WEAPON PICKUPS
     // ═══════════════════════════════════════════════════════
-    spawnPowerup(x, y) {
-        const type = Phaser.Utils.Array.GetRandom(POWERUP_TYPES);
+    spawnPowerup(x, y, forced) {
+        const type = forced || Phaser.Utils.Array.GetRandom(POWERUP_TYPES);
         const pu = this.physics.add.sprite(x, y, 'pu_' + type);
         pu.setDepth(6);
         pu.puType = type;
@@ -802,19 +1251,13 @@ class GameScene extends Phaser.Scene {
                 this.showBuff('SHIELD!', '#4488ff');
                 break;
             case 'rapid':
-                this.rapidActive = true;
-                this.showBuff('RAPID FIRE!', '#ff4444');
-                this.time.delayedCall(POWERUP_DUR, () => { this.rapidActive = false; this.refreshHUD(); });
+                this.startTimedBuff('rapid', 'RAPID FIRE!', '#ff4444');
                 break;
             case 'spread':
-                this.spreadActive = true;
-                this.showBuff('SPREAD SHOT!', '#ffaa00');
-                this.time.delayedCall(POWERUP_DUR, () => { this.spreadActive = false; this.refreshHUD(); });
+                this.startTimedBuff('spread', 'SPREAD SHOT!', '#ffaa00');
                 break;
             case 'speed':
-                this.speedActive = true;
-                this.showBuff('SPEED BOOST!', '#ffff00');
-                this.time.delayedCall(POWERUP_DUR, () => { this.speedActive = false; this.refreshHUD(); });
+                this.startTimedBuff('speed', 'SPEED BOOST!', '#ffff00');
                 break;
         }
         this.refreshHUD();
@@ -822,7 +1265,8 @@ class GameScene extends Phaser.Scene {
 
     spawnWeaponPickup() {
         if (this.isGameOver || this.isLevelComplete) return;
-        const available = Object.keys(WEAPONS).filter(w => w !== this.currentWeapon);
+        const available = WEAPON_ORDER.filter(w => this.owned.indexOf(w) === -1);
+        if (!available.length) return;
         const wpnType = Phaser.Utils.Array.GetRandom(available);
 
         const x = Phaser.Math.Between(80, W - 80);
@@ -842,6 +1286,7 @@ class GameScene extends Phaser.Scene {
 
     collectWeapon(player, wp) {
         if (!wp.active) return;
+        if (this.owned.indexOf(wp.wpnType) === -1) this.owned.push(wp.wpnType);
         this.currentWeapon = wp.wpnType;
         this.sfx('powerup');
         this.showBuff(WEAPONS[wp.wpnType].name + '!', '#ffffff');
@@ -859,71 +1304,232 @@ class GameScene extends Phaser.Scene {
     // ═══════════════════════════════════════════════════════
     //  END SCREENS
     // ═══════════════════════════════════════════════════════
+    awardKill(enemy) {
+        const pts = enemy.pts || 0;
+        this.score += pts;
+        this.waveEnemiesDefeated++;
+        this.totalKills++;
+        this.levelKills++;
+        const names = {
+            basic: 'Basic down', speeder: 'Speeder down', tank: 'Tank down',
+            shooter: 'Shooter down', bomber: 'Bomber down', boss: 'Boss down'
+        };
+        if (pts > this.bestPts) {
+            this.bestPts = pts;
+            this.bestMoment = names[enemy.enemyType] || 'Big hit';
+        }
+    }
+
+    hurtPlayer(shakeMs, shakeMag) {
+        this.health--;
+        this.levelDamage++;
+        this.sfx('damage');
+        if (!this.calm && shakeMs) {
+            this.cameras.main.shake(shakeMs, shakeMag);
+            this.player.setTint(0xff6666);
+            this.time.delayedCall(200, () => { if (this.player && this.player.active) this.player.clearTint(); });
+        }
+        this.refreshHUD();
+        if (this.health <= 0) {
+            this.sfx('gameOver');
+            this.showGameOver();
+        }
+    }
+
+    startTimedBuff(kind, label, color) {
+        const stampKey = kind + 'Stamp';
+        this[stampKey] = (this[stampKey] || 0) + 1;
+        const stamp = this[stampKey];
+        this[kind + 'Active'] = true;
+        this.buffUntil[kind] = this.time.now + POWERUP_DUR;
+        this.showBuff(label, color);
+        this.time.delayedCall(POWERUP_DUR, () => {
+            if (this[stampKey] !== stamp) return;
+            this[kind + 'Active'] = false;
+            this.buffUntil[kind] = 0;
+            this.refreshHUD();
+        });
+    }
+
+    // 1 star for clearing. +1 if hit at most once. +1 if the clear is under the time budget:
+    // 20 seconds per wave, plus 35 seconds on a boss level, and longer when the difficulty spawns more enemies.
+    recordLevel() {
+        if (this.levelResult) return this.levelResult;
+        const lvl = LEVELS[this.level - 1];
+        const budget = Math.round((lvl.waves * 20 + (lvl.boss ? 35 : 0)) * Math.max(1, this.diff.countMul));
+        const secs = this.levelTime / 1000;
+        let stars = 1;
+        if (this.levelDamage <= 1) stars += 1;
+        if (secs <= budget) stars += 1;
+        const save = loadSave();
+        const prev = Number(save.stars[String(this.level)]) || 0;
+        const best = Math.max(prev, stars);
+        const starsMap = Object.assign({}, save.stars);
+        starsMap[String(this.level)] = best;
+        writeSave({
+            stars: starsMap,
+            unlocked: Math.min(5, Math.max(save.unlocked || 1, this.level + 1))
+        });
+        this.levelResult = { stars: stars, best: best, secs: secs, budget: budget };
+        return this.levelResult;
+    }
+
+    formatClock(ms) {
+        const s = Math.max(0, Math.round(ms / 1000));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return m + ':' + (r < 10 ? '0' : '') + r;
+    }
+
+    starGlyphs(n) {
+        const c = Math.max(0, Math.min(3, n || 0));
+        return '★'.repeat(c) + '☆'.repeat(3 - c);
+    }
+
+    endButton(y, label, color, onClick) {
+        const t = this.add.text(W / 2, y, label, {
+            fontSize: '22px', color: color, fontFamily: 'monospace', fontStyle: 'bold'
+        }).setOrigin(0.5).setDepth(501).setInteractive({ useHandCursor: true });
+        t.on('pointerdown', onClick);
+        return t;
+    }
+
+    offerInitials(y) {
+        if (this.scoreSaved || !scoreQualifies(this.score, this.runId)) return y;
+        const letters = ['A', 'A', 'A'];
+        let slot = 0;
+        this.add.text(W / 2, y, 'HIGH SCORE — TYPE 3 LETTERS', {
+            fontSize: '13px', color: '#ffffff', fontFamily: 'monospace'
+        }).setOrigin(0.5).setDepth(501);
+        const slots = [];
+        for (let i = 0; i < 3; i++) {
+            const t = this.add.text(W / 2 - 44 + i * 44, y + 28, 'A', {
+                fontSize: '28px', color: i === 0 ? '#ffffff' : '#ffff00', fontFamily: 'monospace', fontStyle: 'bold'
+            }).setOrigin(0.5).setDepth(501).setInteractive({ useHandCursor: true });
+            t.on('pointerdown', () => {
+                if (this.scoreSaved) return;
+                slot = i;
+                letters[i] = String.fromCharCode(65 + ((letters[i].charCodeAt(0) - 65 + 1) % 26));
+                t.setText(letters[i]);
+                slots.forEach((s, n) => s.setColor(n === slot ? '#ffffff' : '#ffff00'));
+            });
+            slots.push(t);
+        }
+        const saveBtn = this.add.text(W / 2, y + 62, '[ SAVE SCORE ]', {
+            fontSize: '16px', color: '#00ff00', fontFamily: 'monospace'
+        }).setOrigin(0.5).setDepth(501).setInteractive({ useHandCursor: true });
+        const commit = () => {
+            if (this.scoreSaved) return;
+            this.scoreSaved = true;
+            addScore({ initials: letters.join(''), score: this.score, level: this.level, runId: this.runId });
+            saveBtn.setText('SAVED');
+            saveBtn.disableInteractive();
+        };
+        saveBtn.on('pointerdown', commit);
+        const onKey = (e) => {
+            if (this.scoreSaved || e.repeat) return;
+            const k = (e.key || '').toUpperCase();
+            if (k.length === 1 && k >= 'A' && k <= 'Z') {
+                letters[slot] = k;
+                slots[slot].setText(k);
+                slot = Math.min(2, slot + 1);
+                slots.forEach((s, n) => s.setColor(n === slot ? '#ffffff' : '#ffff00'));
+            } else if (e.key === 'Enter') commit();
+        };
+        document.addEventListener('keydown', onKey);
+        this.events.once('shutdown', () => document.removeEventListener('keydown', onKey));
+        return y + 92;
+    }
+
+    replayLevelData() {
+        return this.carry({
+            level: this.level,
+            score: this.levelStartScore,
+            totalKills: this.levelStartKills,
+            weapon: 'pistol',
+            owned: ['pistol']
+        });
+    }
+
     showGameOver() {
+        if (this.isGameOver) return;
         this.isGameOver = true;
+        if (this.levelAnnounce) { this.levelAnnounce.destroy(); this.levelAnnounce = null; }
         this.stopBGMusic();
         this.player.setVelocity(0, 0);
 
         this.add.rectangle(W / 2, H / 2, W, H, 0x000000, 0.85).setDepth(500);
-        this.add.text(W / 2, 170, 'GAME OVER', {
-            fontSize: '48px', color: '#ff3333', fontFamily: 'monospace', fontStyle: 'bold'
+        this.add.text(W / 2, 90, 'GAME OVER', {
+            fontSize: '42px', color: '#ff3333', fontFamily: 'monospace', fontStyle: 'bold'
         }).setOrigin(0.5).setDepth(501);
-
-        this.add.text(W / 2, 280, [
-            'Level: ' + this.level + '  Wave: ' + this.wave,
-            'Enemies: ' + this.totalKills,
-            'Score: ' + this.score
+        this.add.text(W / 2, 160, [
+            'Level ' + this.level + '   Wave ' + this.wave,
+            'Score: ' + this.score,
+            'Enemies defeated: ' + this.levelKills
         ].join('\n'), {
-            fontSize: '20px', color: '#00ff00', fontFamily: 'monospace', align: 'center'
+            fontSize: '18px', color: '#00ff00', fontFamily: 'monospace', align: 'center', lineSpacing: 6
         }).setOrigin(0.5).setDepth(501);
 
-        const retry = this.add.text(W / 2, 430, '[ PLAY AGAIN ]', {
-            fontSize: '24px', color: '#ffaa00', fontFamily: 'monospace'
-        }).setOrigin(0.5).setDepth(501).setInteractive({ useHandCursor: true });
-        retry.on('pointerdown', () => this.scene.start('GameScene', { level: 1, score: 0, totalKills: 0, weapon: 'pistol', soundOn: this.soundOn, musicOn: this.musicOn }));
+        const nextY = this.offerInitials(250);
+        this.endButton(Math.max(nextY + 20, 390), '[ RETRY LEVEL ]', '#ffaa00', () => {
+            this.scene.start('GameScene', this.replayLevelData());
+        });
+        this.endButton(Math.max(nextY + 64, 434), '[ MENU ]', '#aaaaaa', () => {
+            this.scene.start('MenuScene');
+        });
     }
 
     showLevelComplete() {
+        if (this.isLevelComplete) return;
         this.isLevelComplete = true;
+        if (this.levelAnnounce) { this.levelAnnounce.destroy(); this.levelAnnounce = null; }
         this.stopBGMusic();
         this.sfx('levelComplete');
         this.player.setVelocity(0, 0);
+        const rec = this.recordLevel();
+        const acc = this.shotsFired > 0 ? Math.round((100 * this.shotsHit) / this.shotsFired) : 0;
+        const starLine = 'Stars: ' + this.starGlyphs(rec.stars) + (rec.best > rec.stars ? '    best ' + this.starGlyphs(rec.best) : '');
 
         this.add.rectangle(W / 2, H / 2, W, H, 0x000000, 0.85).setDepth(500);
-        this.add.text(W / 2, 150, 'LEVEL ' + this.level + ' COMPLETE!', {
-            fontSize: '40px', color: '#00ff00', fontFamily: 'monospace', fontStyle: 'bold'
+        this.add.text(W / 2, 48, 'LEVEL ' + this.level + ' COMPLETE!', {
+            fontSize: '32px', color: '#00ff00', fontFamily: 'monospace', fontStyle: 'bold'
         }).setOrigin(0.5).setDepth(501);
-
-        this.add.text(W / 2, 250, [
-            'Enemies: ' + this.totalKills,
+        if (this.level >= LEVELS.length) {
+            this.add.text(W / 2, 84, 'YOU BEAT THE GAME!', {
+                fontSize: '18px', color: '#ff00ff', fontFamily: 'monospace', fontStyle: 'bold'
+            }).setOrigin(0.5).setDepth(501);
+        }
+        this.add.text(W / 2, this.level >= LEVELS.length ? 112 : 92, [
+            'Enemies defeated: ' + this.levelKills,
+            'Accuracy: ' + acc + '%',
+            'Time: ' + this.formatClock(this.levelTime) + '   (fast star under ' + this.formatClock(rec.budget * 1000) + ')',
+            starLine,
+            'Best moment: ' + this.bestMoment,
             'Score: ' + this.score
         ].join('\n'), {
-            fontSize: '22px', color: '#ffff00', fontFamily: 'monospace', align: 'center'
-        }).setOrigin(0.5).setDepth(501);
+            fontSize: '16px', color: '#ffff00', fontFamily: 'monospace', align: 'center', lineSpacing: 5
+        }).setOrigin(0.5, 0).setDepth(501);
 
+        const nextY = this.offerInitials(this.level >= LEVELS.length ? 280 : 250);
         if (this.level >= LEVELS.length) {
-            // Game beaten!
-            this.add.text(W / 2, 340, 'YOU BEAT THE GAME!', {
-                fontSize: '28px', color: '#ff00ff', fontFamily: 'monospace', fontStyle: 'bold'
-            }).setOrigin(0.5).setDepth(501);
-
-            const retry = this.add.text(W / 2, 440, '[ PLAY AGAIN ]', {
-                fontSize: '24px', color: '#ffaa00', fontFamily: 'monospace'
-            }).setOrigin(0.5).setDepth(501).setInteractive({ useHandCursor: true });
-            retry.on('pointerdown', () => this.scene.start('GameScene', { level: 1, score: 0, totalKills: 0, weapon: 'pistol', soundOn: this.soundOn, musicOn: this.musicOn }));
+            this.endButton(Math.max(nextY + 16, 400), '[ PLAY AGAIN ]', '#ffaa00', () => {
+                this.scene.start('GameScene', this.carry({
+                    level: 1, score: 0, totalKills: 0, weapon: 'pistol', owned: ['pistol'], runId: ''
+                }));
+            });
+            this.endButton(Math.max(nextY + 58, 444), '[ MENU ]', '#aaaaaa', () => this.scene.start('MenuScene'));
         } else {
-            const next = this.add.text(W / 2, 400, '[ NEXT LEVEL ]', {
-                fontSize: '26px', color: '#00ff00', fontFamily: 'monospace', fontStyle: 'bold'
-            }).setOrigin(0.5).setDepth(501).setInteractive({ useHandCursor: true });
-            next.on('pointerdown', () => this.scene.start('GameScene', {
-                level: this.level + 1, score: this.score, totalKills: this.totalKills,
-                weapon: this.currentWeapon, soundOn: this.soundOn, musicOn: this.musicOn
-            }));
-
-            const restart = this.add.text(W / 2, 460, '[ RESTART ]', {
-                fontSize: '18px', color: '#888888', fontFamily: 'monospace'
-            }).setOrigin(0.5).setDepth(501).setInteractive({ useHandCursor: true });
-            restart.on('pointerdown', () => this.scene.start('GameScene', { level: 1, score: 0, totalKills: 0, weapon: 'pistol', soundOn: this.soundOn, musicOn: this.musicOn }));
+            this.endButton(Math.max(nextY + 8, 360), '[ NEXT LEVEL ]', '#00ff00', () => {
+                this.scene.start('GameScene', this.carry({
+                    level: this.level + 1,
+                    score: this.score,
+                    totalKills: this.totalKills
+                }));
+            });
+            this.endButton(Math.max(nextY + 48, 400), '[ REPLAY LEVEL ]', '#ffaa00', () => {
+                this.scene.start('GameScene', this.replayLevelData());
+            });
+            this.endButton(Math.max(nextY + 88, 440), '[ MENU ]', '#aaaaaa', () => this.scene.start('MenuScene'));
         }
     }
 
@@ -940,13 +1546,16 @@ class GameScene extends Phaser.Scene {
         const ctx = this.getAudioCtx();
         const now = ctx.currentTime;
 
+        const volScale = (this.sfxVol == null) ? 1 : this.sfxVol;
         const play = (freq, endFreq, dur, vol, waveType) => {
+            const v = vol * volScale;
+            if (v <= 0.001) return;
             const o = ctx.createOscillator(), g = ctx.createGain();
             o.type = waveType || 'sine';
             o.connect(g); g.connect(ctx.destination);
             o.frequency.setValueAtTime(freq, now);
-            o.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
-            g.gain.setValueAtTime(vol, now);
+            o.frequency.exponentialRampToValueAtTime(Math.max(1, endFreq), now + dur);
+            g.gain.setValueAtTime(v, now);
             g.gain.exponentialRampToValueAtTime(0.001, now + dur);
             o.start(now); o.stop(now + dur);
         };
@@ -959,19 +1568,23 @@ class GameScene extends Phaser.Scene {
             case 'powerup':  play(400, 800, 0.15, 0.1, 'square'); break;
             case 'gameOver':
                 [400, 300, 200, 100].forEach((f, i) => {
+                    const v = 0.15 * volScale;
+                    if (v <= 0.001) return;
                     const o = ctx.createOscillator(), g = ctx.createGain();
                     o.connect(g); g.connect(ctx.destination);
                     o.frequency.setValueAtTime(f, now + i * 0.15);
-                    g.gain.setValueAtTime(0.15, now + i * 0.15);
+                    g.gain.setValueAtTime(v, now + i * 0.15);
                     g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.15 + 0.2);
                     o.start(now + i * 0.15); o.stop(now + i * 0.15 + 0.2);
                 }); break;
             case 'levelComplete':
                 [523, 659, 784, 1047].forEach((f, i) => {
+                    const v = 0.12 * volScale;
+                    if (v <= 0.001) return;
                     const o = ctx.createOscillator(), g = ctx.createGain();
                     o.connect(g); g.connect(ctx.destination);
                     o.frequency.setValueAtTime(f, now + i * 0.15);
-                    g.gain.setValueAtTime(0.12, now + i * 0.15);
+                    g.gain.setValueAtTime(v, now + i * 0.15);
                     g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.15 + 0.25);
                     o.start(now + i * 0.15); o.stop(now + i * 0.15 + 0.25);
                 }); break;
@@ -994,16 +1607,19 @@ class GameScene extends Phaser.Scene {
 
         this.bgMusicOscs = [];
         const melody = melodies[Math.min(this.level - 1, melodies.length - 1)];
+        const mus = Math.max(0, (this.musVol == null) ? 1 : this.musVol);
         let t = now;
         melody.forEach(n => {
-            const o = ctx.createOscillator(), g = ctx.createGain();
-            o.type = 'square';
-            o.connect(g); g.connect(ctx.destination);
-            o.frequency.setValueAtTime(n.f, t);
-            g.gain.setValueAtTime(0.035, t);
-            g.gain.exponentialRampToValueAtTime(0.001, t + n.d);
-            o.start(t); o.stop(t + n.d);
-            this.bgMusicOscs.push(o);
+            if (mus > 0.001) {
+                const o = ctx.createOscillator(), g = ctx.createGain();
+                o.type = 'square';
+                o.connect(g); g.connect(ctx.destination);
+                o.frequency.setValueAtTime(n.f, t);
+                g.gain.setValueAtTime(0.035 * mus, t);
+                g.gain.exponentialRampToValueAtTime(0.001, t + n.d);
+                o.start(t); o.stop(t + n.d);
+                this.bgMusicOscs.push(o);
+            }
             t += n.d;
         });
 
@@ -1014,7 +1630,6 @@ class GameScene extends Phaser.Scene {
     }
 
     stopBGMusic() {
-        this.musicOn = false;
         this.bgMusicOscs.forEach(o => { try { o.stop(); } catch(e) {} });
         this.bgMusicOscs = [];
         if (this.bgMusicTimer) this.bgMusicTimer.destroy();
@@ -1029,14 +1644,15 @@ const config = {
     width: W,
     height: H,
     parent: 'game-container',
+    input: { gamepad: true },
     physics: {
         default: 'arcade',
         arcade: { gravity: { y: 0 }, debug: false }
     },
-    scene: GameScene
+    scene: [MenuScene, GameScene, PauseScene]
 };
 
-new Phaser.Game(config);
+window.__rb = new Phaser.Game(config);
 </script>
 </body>
 </html>
